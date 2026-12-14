@@ -90,7 +90,7 @@ requests are read as proposals: a change that is taken comes with the next
 release.
 
 **Commercial support and integration** are available from WyEASE, Tim Wensky —
-[tim.wensky@wy-ease.com](mailto:tim.wensky@wy-ease.com).
+[wy@microplasma.io](mailto:wy@microplasma.io).
 
 ## Licence
 
