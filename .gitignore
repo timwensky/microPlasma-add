@@ -1,0 +1,55 @@
+# ---------------------------------------------------------------------------
+# source control metadata
+# ---------------------------------------------------------------------------
+# Perforce client files. These carry server addresses, workspace paths and,
+# for the ticket file, credentials, and mean nothing outside the originating
+# installation - they must never reach a public repository.
+.p4config
+p4config.txt
+.p4ignore
+.p4tickets
+
+# ---------------------------------------------------------------------------
+# IAR Embedded Workbench
+# ---------------------------------------------------------------------------
+Debug/
+Release/
+settings/
+*.dep
+*.ewt
+*.ewp.bak
+*.eww.bak
+*.crun
+*.pbi*
+*.browse
+
+# ---------------------------------------------------------------------------
+# build output, any toolchain
+# ---------------------------------------------------------------------------
+*.o
+*.obj
+*.a
+*.lib
+*.elf
+*.out
+*.bin
+*.hex
+*.srec
+*.map
+*.lst
+*.d
+*.su
+build/
+obj/
+bin/
+
+# ---------------------------------------------------------------------------
+# editors and operating systems
+# ---------------------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*~
+Thumbs.db
+Desktop.ini
+.DS_Store
