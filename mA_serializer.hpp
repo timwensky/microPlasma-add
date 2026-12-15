@@ -1292,8 +1292,8 @@ class serializer: public ISerializer, public sta::stream<uint8_t, A>
          * takes the serializer's lock - an mP::lock: recursive, with priority
          * inheritance, without a timeout; waits while another task holds it.
          * every operation takes it for itself; a task that holds it across
-         * several operations makes them one step. with mP_SUPPORT_MUTEX 0 it is
-         * broken as soon as its owner blocks, see mP::lock.
+         * several operations makes them one step. it is broken when its owner is
+         * blocked and another task asks for it, see mP::lock.
          */
         mP_INLINE virtual void lock() const
         {

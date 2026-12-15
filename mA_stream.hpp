@@ -519,8 +519,8 @@ class stream: public mA::IStream<T>, public allocator<A>
          * takes the stream's lock - an mP::lock: recursive, with priority
          * inheritance, without a timeout; waits while another task holds it.
          * every call of the stream takes it for itself; a task that holds it
-         * across several calls makes them one step. with mP_SUPPORT_MUTEX 0 it is
-         * broken as soon as its owner blocks, see mP::lock.
+         * across several calls makes them one step. it is broken when its owner is
+         * blocked and another task asks for it, see mP::lock.
          */
         virtual void Lock()
         {
