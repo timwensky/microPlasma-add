@@ -4,13 +4,13 @@
 containers, streams, channels and a serialiser, each allocating from a heap you
 choose.
 
-The kernel itself includes four standard headers and no containers, on purpose:
+The kernel itself includes six standard headers and no containers, on purpose:
 a kernel that pulls in `<vector>` has decided how your application allocates
 before you have. `mA::` is where that line is crossed, under your control. It
 is the place where the standard library is allowed in, and where it is made to
 allocate from a microPlasma heap rather than from the C runtime.
 
-Version 2.0.0 · MIT licence · described in Part VI of the kernel's user manual
+Version 2.1.0 · MIT licence · described in Part VI of the kernel's user manual
 
 ---
 
