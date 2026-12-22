@@ -192,9 +192,11 @@ class IStream
  * T is the type of the items, CHUNKSIZE the number of items per chunk unless
  * the constructor names another, A the allocator policy the chunks come from:
  * A = void takes them from the global operator new/delete, which the kernel
- * routes to its heap. a write that fills a chunk takes the next one, a read
- * that drains a chunk gives it back. items are copied in and moved out; their
- * constructors and destructors run.
+ * routes to its heap. a stream of another policy, stream<T, A, CHUNKSIZE>, is a
+ * stream<T, void, CHUNKSIZE> and brings only its constructors: code written for
+ * the default policy takes a stream of every policy. a write that fills a chunk
+ * takes the next one, a read that drains a chunk gives it back. items are
+ * copied in and moved out; their constructors and destructors run.
  *
  * a stream never waits. an empty stream reads nothing, at once. a write that
  * finds no memory for a chunk takes the items that fit and says so: Write()
@@ -222,7 +224,10 @@ class IStream
  *     lock and use relaxed+release for the final _count update
  */
 template<typename T, class A = void, size_t CHUNKSIZE = STREAM::DEFAULT_CHUNKSIZE>
-class stream: public mA::IStream<T>, public allocator<A>
+class stream;
+
+template<typename T, size_t CHUNKSIZE>
+class stream<T, void, CHUNKSIZE>: public mA::IStream<T>, public allocator<void>
 {
     /*
      * _count must be truly lock-free. on targets without LDREX/STREX
@@ -264,6 +269,15 @@ class stream: public mA::IStream<T>, public allocator<A>
          * mT::create::SHORT_LIVED for a derived stream that never takes it.
          */
         stream( size_t chunkSize, mT::create create )
+            : stream( chunkSize, create, &::operator new, &::operator delete )
+        {
+        }
+
+        /*
+         * as above, with the chunks taken from a and given back to d: the
+         * constructors of stream<T, A, CHUNKSIZE> hand over the functions of A.
+         */
+        stream( size_t chunkSize, mT::create create, allocator_t a, deallocator_t d )
             : _count       ( 0 ),
               _writeChunk_p( nullptr ),
               _readChunk_p ( nullptr ),
@@ -273,6 +287,8 @@ class stream: public mA::IStream<T>, public allocator<A>
               _failed      ( false ),
               _lock        ( create )
         {
+            setPolicy( a, d );
+
             _readChunk_p  =
             _writeChunk_p = allocate();
 
@@ -600,9 +616,9 @@ class stream: public mA::IStream<T>, public allocator<A>
         }
 
         /*
-         * exchanges the contents of the two streams - items, chunks, chunk size and
-         * Failed() - but not their locks. takes neither lock: neither stream may be
-         * in use by another task meanwhile.
+         * exchanges the contents of the two streams - items, chunks together with
+         * their policy, chunk size and Failed() - but not their locks. takes
+         * neither lock: neither stream may be in use by another task meanwhile.
          */
         friend void swap( stream& first, stream& second )
         {
@@ -629,21 +645,10 @@ class stream: public mA::IStream<T>, public allocator<A>
             swap( first._writeIndex,     second._writeIndex );
             swap( first._readIndex,      second._readIndex );
             swap( first._chunkSize,      second._chunkSize );
-            swap( static_cast<allocator<A>&>( first ), static_cast<allocator<A>&>( second ) );
+            first.swapPolicy( second );
         }
 
     public:
-        /*
-         * reference cast where only the allocator is different: the same stream,
-         * for code written against stream<T, A2, CHUNKSIZE>. its chunks still come
-         * from A and go back to it.
-         */
-        template<class A2>
-        operator stream<T, A2, CHUNKSIZE>& ()
-        {
-            return( reinterpret_cast<stream<T, A2, CHUNKSIZE>&>( *this ) );
-        }
-
         /*
          * as s.ReadOne( item ), returning s: an empty stream leaves item unchanged
          * and reports nothing.
@@ -1126,6 +1131,82 @@ class stream: public mA::IStream<T>, public allocator<A>
 
 
 /*
+ * stream<T, A, CHUNKSIZE> - a stream whose chunks come from the policy A and go
+ * back to it
+ *
+ * it is a stream<T, void, CHUNKSIZE> and brings only its constructors, which
+ * hand the functions of A to the base, and what comes with them. the policy
+ * belongs to the chunks: move and swap with a stream of another policy, also
+ * through a stream<T, void, CHUNKSIZE>&, take it along.
+ */
+template<typename T, class A, size_t CHUNKSIZE>
+class stream: public stream<T, void, CHUNKSIZE>
+{
+    public:
+        /*
+         * creates an empty stream with chunks of CHUNKSIZE items, as the stream of
+         * the default policy, and takes its first chunk from A at once.
+         */
+        stream()
+            : stream( CHUNKSIZE )
+        {
+        }
+
+        /*
+         * as stream(), with chunks of chunkSize items; falls back to CHUNKSIZE if
+         * chunkSize is 0.
+         */
+        explicit stream( size_t chunkSize )
+            : stream( chunkSize, mT::create::NONE )
+        {
+        }
+
+    protected:
+        /*
+         * as stream( chunkSize ), with the lock of the stream made as create says.
+         */
+        stream( size_t chunkSize, mT::create create )
+            : stream<T, void, CHUNKSIZE>( chunkSize, create, &A::allocate, &A::deallocate )
+        {
+        }
+
+    public:
+        stream( const stream& other )              = delete;
+        stream& operator = ( const stream& other ) = delete;
+
+        /*
+         * takes over the items of other, which is left empty. it delegates to the
+         * default ctor first, so other is left with a chunk of A.
+         */
+        stream( stream&& other )
+            : stream()
+        {
+            swap( *this, other );
+        }
+
+        /*
+         * exchanges the items with other, as the stream of the default policy.
+         */
+        stream& operator = ( stream&& other )
+        {
+            swap( *this, other );
+            return( *this );
+        }
+
+        /*
+         * as swap() of the stream of the default policy. two streams of the policy A
+         * need a swap() of their own: std::swap() would match them better.
+         */
+        friend void swap( stream& first, stream& second )
+        {
+            swap( static_cast<stream<T, void, CHUNKSIZE>&>( first ),
+                  static_cast<stream<T, void, CHUNKSIZE>&>( second ) );
+        }
+
+};
+
+
+/*
  * single threaded implementations
  *
  * sta::stream - mA::stream without locking: Lock() and Unlock() do nothing,
@@ -1139,7 +1220,10 @@ class stream: public mA::IStream<T>, public allocator<A>
 namespace sta
 {
     template<typename T, class A = void, size_t CHUNKSIZE = STREAM::DEFAULT_CHUNKSIZE>
-    class stream: public mA::stream<T, A, CHUNKSIZE>
+    class stream;
+
+    template<typename T, size_t CHUNKSIZE>
+    class stream<T, void, CHUNKSIZE>: public mA::stream<T, void, CHUNKSIZE>
     {
         public:
             /*
@@ -1154,10 +1238,22 @@ namespace sta
              * as mA::stream( chunkSize ).
              */
             explicit stream( size_t chunkSize )
-                : mA::stream<T, A, CHUNKSIZE>( chunkSize, mT::create::SHORT_LIVED )
+                : mA::stream<T, void, CHUNKSIZE>( chunkSize, mT::create::SHORT_LIVED )
             {
             }
 
+        protected:
+            /*
+             * as stream( chunkSize ), with the chunks taken from a and given back to
+             * d: the constructors of sta::stream<T, A, CHUNKSIZE> hand over the
+             * functions of A.
+             */
+            stream( size_t chunkSize, allocator_t a, deallocator_t d )
+                : mA::stream<T, void, CHUNKSIZE>( chunkSize, mT::create::SHORT_LIVED, a, d )
+            {
+            }
+
+        public:
             stream( const stream& other )              = delete;
             stream& operator = ( const stream& other ) = delete;
 
@@ -1201,21 +1297,11 @@ namespace sta
              */
             friend void swap( stream& first, stream& second )
             {
-                swap( static_cast<mA::stream<T, A, CHUNKSIZE>&>( first ),
-                      static_cast<mA::stream<T, A, CHUNKSIZE>&>( second ) );
+                swap( static_cast<mA::stream<T, void, CHUNKSIZE>&>( first ),
+                      static_cast<mA::stream<T, void, CHUNKSIZE>&>( second ) );
             }
 
         public:
-            /*
-             * reference cast where only the allocator is different, as that of
-             * mA::stream: its chunks still come from A and go back to it.
-             */
-            template<class A2>
-            operator stream<T, A2, CHUNKSIZE>& ()
-            {
-                return( reinterpret_cast<stream<T, A2, CHUNKSIZE>&>( *this ) );
-            }
-
             /*
              * as s.ReadOne( item ), returning s: an empty stream leaves item
              * unchanged and reports nothing.
@@ -1227,6 +1313,65 @@ namespace sta
              * memory shows only in Failed().
              */
             friend stream& operator << ( stream &s, const T& item ) { s.WriteOne( item ); return( s ); }
+    };
+
+    /*
+     * sta::stream<T, A, CHUNKSIZE> - a sta::stream whose chunks come from the
+     * policy A and go back to it. it is a sta::stream<T, void, CHUNKSIZE> and
+     * brings only its constructors, as the one of mA:: does: code written for the
+     * default policy takes it as a sta::stream and as a mA::stream.
+     */
+    template<typename T, class A, size_t CHUNKSIZE>
+    class stream: public stream<T, void, CHUNKSIZE>
+    {
+        public:
+            /*
+             * as sta::stream of the default policy, with the first chunk from A.
+             */
+            stream()
+                : stream( CHUNKSIZE )
+            {
+            }
+
+            /*
+             * as stream(), with chunks of chunkSize items; falls back to CHUNKSIZE
+             * if chunkSize is 0.
+             */
+            explicit stream( size_t chunkSize )
+                : stream<T, void, CHUNKSIZE>( chunkSize, &A::allocate, &A::deallocate )
+            {
+            }
+
+            stream( const stream& other )              = delete;
+            stream& operator = ( const stream& other ) = delete;
+
+            /*
+             * as the move constructor of mA::stream<T, A, CHUNKSIZE>.
+             */
+            stream( stream&& other )
+                : stream()
+            {
+                swap( *this, other );
+            }
+
+            /*
+             * as the move assignment of mA::stream: exchanges the items with other.
+             */
+            stream& operator = ( stream&& other )
+            {
+                swap( *this, other );
+                return( *this );
+            }
+
+            /*
+             * as swap() of mA::stream.
+             */
+            friend void swap( stream& first, stream& second )
+            {
+                swap( static_cast<stream<T, void, CHUNKSIZE>&>( first ),
+                      static_cast<stream<T, void, CHUNKSIZE>&>( second ) );
+            }
+
     };
 
 

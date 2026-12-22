@@ -1131,10 +1131,17 @@ class ISerializer
 /*
  * serializer - the ready-made backend of ISerializer, in RAM
  *
- * the bytes go into a sta::stream<uint8_t, A>, in chunks of
+ * the bytes go into a sta::stream<uint8_t>, in chunks of
  * STREAM::DEFAULT_CHUNKSIZE bytes, so a large record needs no contiguous
  * block. A is the allocator policy of the chunks: A = void takes them from the
- * global operator new/delete, which the kernel routes to its heap.
+ * global operator new/delete, which the kernel routes to its heap. a serializer
+ * of another policy, serializer<A>, is a serializer<> and brings only its
+ * constructors: code written for the default policy takes a serializer of every
+ * policy.
+ *
+ * Q has no meaning, it is always void: it keeps serializer<> a template, so that a
+ * program without a serializer has nothing of it. a compiler that knows a class as
+ * the only one behind ISerializer may build it into every call to the interface.
  *
  * every operation of ISerializer takes the serializer's own mP::lock, an
  * object or a container for its whole record, so a record is one step between
@@ -1149,8 +1156,11 @@ class ISerializer
  * part of the kernel heap, as is the unused one of the stream below: a
  * serializer may live for a single record.
  */
-template<class A = void>
-class serializer: public ISerializer, public sta::stream<uint8_t, A>
+template<class A = void, class Q = void>
+class serializer;
+
+template<class Q>
+class serializer<void, Q>: public ISerializer, public sta::stream<uint8_t>
 {
     private:
         /*
@@ -1167,13 +1177,13 @@ class serializer: public ISerializer, public sta::stream<uint8_t, A>
          * nothing on a sta::stream: the serializer's lock is lock()/unlock(),
          * around whole operations.
          */
-        using sta::stream<uint8_t, A>::Write;
-        using sta::stream<uint8_t, A>::Read;
-        using sta::stream<uint8_t, A>::WriteOne;
-        using sta::stream<uint8_t, A>::ReadOne;
-        using sta::stream<uint8_t, A>::Skip;
-        using sta::stream<uint8_t, A>::Lock;
-        using sta::stream<uint8_t, A>::Unlock;
+        using sta::stream<uint8_t>::Write;
+        using sta::stream<uint8_t>::Read;
+        using sta::stream<uint8_t>::WriteOne;
+        using sta::stream<uint8_t>::ReadOne;
+        using sta::stream<uint8_t>::Skip;
+        using sta::stream<uint8_t>::Lock;
+        using sta::stream<uint8_t>::Unlock;
 
     public:
         /*
@@ -1181,10 +1191,21 @@ class serializer: public ISerializer, public sta::stream<uint8_t, A>
          * once, without memory the first write fetches it.
          */
         serializer()
-            : sta::stream<uint8_t, A>()
+            : sta::stream<uint8_t>()
         {
         }
 
+    protected:
+        /*
+         * as above, with the chunks taken from a and given back to d: the
+         * constructors of serializer<A> hand over the functions of A.
+         */
+        serializer( allocator_t a, deallocator_t d )
+            : sta::stream<uint8_t>( STREAM::DEFAULT_CHUNKSIZE, a, d )
+        {
+        }
+
+    public:
         serializer( const serializer& other )              = delete;
         serializer& operator = ( const serializer& other ) = delete;
 
@@ -1194,7 +1215,7 @@ class serializer: public ISerializer, public sta::stream<uint8_t, A>
          * meanwhile.
          */
         serializer( serializer&& other )
-            : sta::stream<uint8_t, A>( std::move( other ) )
+            : sta::stream<uint8_t>( std::move( other ) )
         {
         }
 
@@ -1202,8 +1223,8 @@ class serializer: public ISerializer, public sta::stream<uint8_t, A>
          * takes over the bytes of the stream other, to read them as records, say;
          * other is left empty. takes no lock.
          */
-        serializer( sta::stream<uint8_t, A>&& other )
-            : sta::stream<uint8_t, A>( std::move( other ) )
+        serializer( sta::stream<uint8_t>&& other )
+            : sta::stream<uint8_t>( std::move( other ) )
         {
         }
 
@@ -1213,15 +1234,15 @@ class serializer: public ISerializer, public sta::stream<uint8_t, A>
          */
         serializer& operator = ( serializer&& other )
         {
-            return( (serializer&) sta::stream<uint8_t, A>::operator = ( std::move( other ) ) );
+            return( (serializer&) sta::stream<uint8_t>::operator = ( std::move( other ) ) );
         }
 
         /*
          * exchanges the bytes with the stream other, as above.
          */
-        serializer& operator = ( sta::stream<uint8_t, A>&& other )
+        serializer& operator = ( sta::stream<uint8_t>&& other )
         {
-            swap( (sta::stream<uint8_t, A>&) *this, other );
+            swap( (sta::stream<uint8_t>&) *this, other );
             return( *this );
         }
 
@@ -1266,7 +1287,7 @@ class serializer: public ISerializer, public sta::stream<uint8_t, A>
 
             lock();
             {
-                n = sta::stream<uint8_t, A>::Count();
+                n = sta::stream<uint8_t>::Count();
             }
             unlock();
 
@@ -1282,7 +1303,7 @@ class serializer: public ISerializer, public sta::stream<uint8_t, A>
 
             lock();
             {
-                sta::stream<uint8_t, A>::Purge();
+                sta::stream<uint8_t>::Purge();
             }
             unlock();
 
@@ -1326,7 +1347,7 @@ class serializer: public ISerializer, public sta::stream<uint8_t, A>
 
             lock();
             {
-                n = sta::stream<uint8_t, A>::ToArray( array );
+                n = sta::stream<uint8_t>::ToArray( array );
             }
             unlock();
 
@@ -1343,7 +1364,7 @@ class serializer: public ISerializer, public sta::stream<uint8_t, A>
 
             lock();
             {
-                n = sta::stream<uint8_t, A>::ToArray( array );
+                n = sta::stream<uint8_t>::ToArray( array );
             }
             unlock();
 
@@ -1361,23 +1382,11 @@ class serializer: public ISerializer, public sta::stream<uint8_t, A>
 
             lock();
             {
-                n = sta::stream<uint8_t, A>::ToArray( array );
+                n = sta::stream<uint8_t>::ToArray( array );
             }
             unlock();
 
             return( n );
-        }
-
-    public:
-        /*
-         * reference cast where only the allocator is different: the same
-         * serializer, for code written against serializer<A2>. its chunks still
-         * come from A and go back to it.
-         */
-        template<class A2>
-        operator serializer<A2>& ()
-        {
-            return( reinterpret_cast<serializer<A2>&>( *this ) );
         }
 
     protected:
@@ -1388,7 +1397,7 @@ class serializer: public ISerializer, public sta::stream<uint8_t, A>
          */
         mP_INLINE virtual size_t write( const void *items, size_t n )
         {
-            return( sta::stream<uint8_t, A>::Write( (const uint8_t *) items, n ) );
+            return( sta::stream<uint8_t>::Write( (const uint8_t *) items, n ) );
         }
 
         /*
@@ -1396,7 +1405,7 @@ class serializer: public ISerializer, public sta::stream<uint8_t, A>
          */
         mP_INLINE virtual size_t read( void *items, size_t n )
         {
-            return( sta::stream<uint8_t, A>::Read( (uint8_t *) items, n ) );
+            return( sta::stream<uint8_t>::Read( (uint8_t *) items, n ) );
         }
 
         /*
@@ -1405,7 +1414,7 @@ class serializer: public ISerializer, public sta::stream<uint8_t, A>
          */
         mP_INLINE virtual void writeOne( uint8_t item )
         {
-            sta::stream<uint8_t, A>::WriteOne( item );
+            sta::stream<uint8_t>::WriteOne( item );
         }
 
         /*
@@ -1414,11 +1423,75 @@ class serializer: public ISerializer, public sta::stream<uint8_t, A>
          */
         mP_INLINE virtual bool readOne( uint8_t& item )
         {
-            return( sta::stream<uint8_t, A>::ReadOne( item ) );
+            return( sta::stream<uint8_t>::ReadOne( item ) );
         }
 
     private:
         mutable mP::lock _lock { mT::create::SHORT_LIVED };
+};
+
+/*
+ * serializer<A> - a serializer whose chunks come from the policy A and go back to
+ * it
+ *
+ * it is a serializer<> and brings only its constructors, which hand the functions
+ * of A to the base, and its assignments. the policy belongs to the chunks: the
+ * bytes of a stream of another policy bring theirs along.
+ */
+template<class A, class Q>
+class serializer: public serializer<void, Q>
+{
+    public:
+        /*
+         * creates an empty serializer; its stream takes the first chunk from A at
+         * once, without memory the first write fetches it.
+         */
+        serializer()
+            : serializer<void, Q>( &A::allocate, &A::deallocate )
+        {
+        }
+
+        serializer( const serializer& other )              = delete;
+        serializer& operator = ( const serializer& other ) = delete;
+
+        /*
+         * takes over the bytes of other, with its Failed(); other is left empty.
+         * takes neither lock.
+         */
+        serializer( serializer&& other )
+            : serializer()
+        {
+            swap( static_cast<sta::stream<uint8_t>&>( *this ), static_cast<sta::stream<uint8_t>&>( other ) );
+        }
+
+        /*
+         * takes over the bytes of the stream other, of any policy; other is left
+         * empty. takes no lock.
+         */
+        serializer( sta::stream<uint8_t>&& other )
+            : serializer()
+        {
+            swap( static_cast<sta::stream<uint8_t>&>( *this ), other );
+        }
+
+        /*
+         * exchanges the bytes with other, as serializer<> does.
+         */
+        serializer& operator = ( serializer&& other )
+        {
+            serializer<void, Q>::operator = ( std::move( other ) );
+            return( *this );
+        }
+
+        /*
+         * exchanges the bytes with the stream other, of any policy.
+         */
+        serializer& operator = ( sta::stream<uint8_t>&& other )
+        {
+            serializer<void, Q>::operator = ( std::move( other ) );
+            return( *this );
+        }
+
 };
 
 /*

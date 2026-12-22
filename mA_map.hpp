@@ -99,6 +99,16 @@ enum class setorder
  *******************************************************************************
  */
 /*
+ * valuetarget - what a map assigns a value of type T to when it hands it out into
+ * a Q: the T in it when Q is T, is derived from T or converts to T&, otherwise the
+ * Q itself, when both are classes. a number goes to its own type only, so none is
+ * cut off.
+ */
+template<class Q, class T, bool DIRECT = std::is_convertible<Q&, T&>::value>
+using valuetarget = typename std::enable_if<DIRECT || ( std::is_class<Q>::value && std::is_class<T>::value ),
+                                            typename std::conditional<DIRECT, T, Q>::type>::type;
+
+/*
  * map - one value per key, kept in a list
  *
  * a lookup scans the entries from the head and compares the keys with ==, so
@@ -112,6 +122,10 @@ enum class setorder
  * IsEmpty(), which read without it. an iterator is a pointer to an entry:
  * it->key, it->value. keys and values are default constructed, assigned and
  * serialised with the map: no pointers.
+ *
+ * a call that hands out a value, from Get() to GetLast(), takes a TValue or an
+ * object of another class that a TValue can be assigned to, such as the same
+ * class with another allocator policy.
  */
 template<typename TKey, class TValue, setorder ORDER = setorder::NONE, class A = void>
 class map: public ISerializable, public allocator<A>
@@ -204,8 +218,10 @@ class map: public ISerializable, public allocator<A>
          * value unchanged, when not. with HEAD or TAIL the entry found always
          * moves: Get() is const, but it reorders the map.
          */
-        bool Get( const TKey& key, TValue& value ) const
+        template<class QValue, class QTarget = valuetarget<QValue, TValue>>
+        bool Get( const TKey& key, QValue& value ) const
         {
+            QTarget& target = value;
             entry_t *entry_p;
 
             _items.Lock();
@@ -213,7 +229,7 @@ class map: public ISerializable, public allocator<A>
 
                 if( entry_p = find( key ); entry_p != nullptr )
                 {
-                    value = entry_p->value;
+                    target = entry_p->value;
                 }
 
             }
@@ -325,16 +341,18 @@ class map: public ISerializable, public allocator<A>
          * as Remove( key ), and moves the value into value first; value is
          * unchanged when the key is not there.
          */
-        bool Remove( const TKey& key, TValue& value )
+        template<class QValue, class QTarget = valuetarget<QValue, TValue>>
+        bool Remove( const TKey& key, QValue& value )
         {
-            bool success = false;
+            QTarget& target  = value;
+            bool     success = false;
 
             _items.Lock();
             {
 
                 if( entry_t *entry_p = find( key, true ); entry_p != nullptr )
                 {
-                    value   = std::move( entry_p->value );
+                    target  = std::move( entry_p->value );
                     success = true;
 
                     _items.Remove( entry_p );
@@ -352,16 +370,18 @@ class map: public ISerializable, public allocator<A>
          * empty. the head holds the key added last with NONE, the one used last
          * with HEAD and the one used least recently with TAIL.
          */
-        bool RemoveFirst( TValue& value )
+        template<class QValue, class QTarget = valuetarget<QValue, TValue>>
+        bool RemoveFirst( QValue& value )
         {
-            bool success = false;
+            QTarget& target  = value;
+            bool     success = false;
 
             _items.Lock();
             {
 
                 if( entry_t *entry_p = _items.GetHead(); entry_p != nullptr )
                 {
-                    value   = std::move( entry_p->value );
+                    target  = std::move( entry_p->value );
                     success = true;
 
                     _items.Remove( entry_p );
@@ -376,9 +396,11 @@ class map: public ISerializable, public allocator<A>
         /*
          * as RemoveFirst( value ), and moves the key into key as well.
          */
-        bool RemoveFirst( TKey& key, TValue& value )
+        template<class QValue, class QTarget = valuetarget<QValue, TValue>>
+        bool RemoveFirst( TKey& key, QValue& value )
         {
-            bool success = false;
+            QTarget& target  = value;
+            bool     success = false;
 
             _items.Lock();
             {
@@ -386,7 +408,7 @@ class map: public ISerializable, public allocator<A>
                 if( entry_t *entry_p = _items.GetHead(); entry_p != nullptr )
                 {
                     key     = std::move( entry_p->key );
-                    value   = std::move( entry_p->value );
+                    target  = std::move( entry_p->value );
                     success = true;
 
                     _items.Remove( entry_p );
@@ -497,8 +519,10 @@ class map: public ISerializable, public allocator<A>
          * as GetFirst(), and copies key and value of that entry; both stay
          * unchanged when it returns nullptr.
          */
-        iterator GetFirst( TKey& key, TValue& value ) const
+        template<class QValue, class QTarget = valuetarget<QValue, TValue>>
+        iterator GetFirst( TKey& key, QValue& value ) const
         {
+            QTarget& target = value;
             iterator it;
 
             _items.Lock();
@@ -506,8 +530,8 @@ class map: public ISerializable, public allocator<A>
 
                 if( it = _items.GetHead(); it != nullptr )
                 {
-                    key   = it->key;
-                    value = it->value;
+                    key    = it->key;
+                    target = it->value;
                 }
 
             }
@@ -519,15 +543,18 @@ class map: public ISerializable, public allocator<A>
         /*
          * as GetNext( it ), and copies key and value as GetFirst( key, value ).
          */
-        iterator GetNext( iterator it, TKey& key, TValue& value ) const
+        template<class QValue, class QTarget = valuetarget<QValue, TValue>>
+        iterator GetNext( iterator it, TKey& key, QValue& value ) const
         {
+            QTarget& target = value;
+
             _items.Lock();
             {
 
                 if( it = _items.GetNext( it ); it != nullptr )
                 {
-                    key   = it->key;
-                    value = it->value;
+                    key    = it->key;
+                    target = it->value;
                 }
 
             }
@@ -539,15 +566,18 @@ class map: public ISerializable, public allocator<A>
         /*
          * as GetPrev( it ), and copies key and value as GetFirst( key, value ).
          */
-        iterator GetPrev( iterator it, TKey& key, TValue& value ) const
+        template<class QValue, class QTarget = valuetarget<QValue, TValue>>
+        iterator GetPrev( iterator it, TKey& key, QValue& value ) const
         {
+            QTarget& target = value;
+
             _items.Lock();
             {
 
                 if( it = _items.GetPrev( it ); it != nullptr )
                 {
-                    key   = it->key;
-                    value = it->value;
+                    key    = it->key;
+                    target = it->value;
                 }
 
             }
@@ -559,8 +589,10 @@ class map: public ISerializable, public allocator<A>
         /*
          * as GetLast(), and copies key and value as GetFirst( key, value ).
          */
-        iterator GetLast( TKey& key, TValue& value ) const
+        template<class QValue, class QTarget = valuetarget<QValue, TValue>>
+        iterator GetLast( TKey& key, QValue& value ) const
         {
+            QTarget& target = value;
             iterator it;
 
             _items.Lock();
@@ -568,8 +600,8 @@ class map: public ISerializable, public allocator<A>
 
                 if( it = _items.GetTail(); it != nullptr )
                 {
-                    key   = it->key;
-                    value = it->value;
+                    key    = it->key;
+                    target = it->value;
                 }
 
             }
@@ -956,8 +988,10 @@ class multimap: public ISerializable, public allocator<A>
          * false, value unchanged, when not. with HEAD or TAIL the entry found
          * always moves: Get() is const, but it reorders the multimap.
          */
-        bool Get( const TKey& key, TValue& value ) const
+        template<class QValue, class QTarget = valuetarget<QValue, TValue>>
+        bool Get( const TKey& key, QValue& value ) const
         {
+            QTarget& target = value;
             entry_t *entry_p;
 
             _items.Lock();
@@ -965,7 +999,7 @@ class multimap: public ISerializable, public allocator<A>
 
                 if( entry_p = find( key ); entry_p != nullptr )
                 {
-                    value = entry_p->value;
+                    target = entry_p->value;
                 }
 
             }
@@ -1116,16 +1150,18 @@ class multimap: public ISerializable, public allocator<A>
          * as Remove( key ), and moves the value it takes into value first; value
          * is unchanged when the key is not there.
          */
-        bool Remove( const TKey& key, TValue& value )
+        template<class QValue, class QTarget = valuetarget<QValue, TValue>>
+        bool Remove( const TKey& key, QValue& value )
         {
-            bool success = false;
+            QTarget& target  = value;
+            bool     success = false;
 
             _items.Lock();
             {
 
                 if( entry_t *entry_p = find( key, true ); entry_p != nullptr )
                 {
-                    value   = std::move( entry_p->value );
+                    target  = std::move( entry_p->value );
                     success = true;
 
                     remove( entry_p );
@@ -1143,16 +1179,18 @@ class multimap: public ISerializable, public allocator<A>
          * last one the key goes. false, value unchanged, when the multimap is
          * empty.
          */
-        bool RemoveFirst( TValue& value )
+        template<class QValue, class QTarget = valuetarget<QValue, TValue>>
+        bool RemoveFirst( QValue& value )
         {
-            bool success = false;
+            QTarget& target  = value;
+            bool     success = false;
 
             _items.Lock();
             {
 
                 if( entry_t *entry_p = _items.GetHead(); entry_p != nullptr )
                 {
-                    value   = std::move( entry_p->value );
+                    target  = std::move( entry_p->value );
                     success = true;
 
                     remove( entry_p );
@@ -1169,9 +1207,11 @@ class multimap: public ISerializable, public allocator<A>
          * goes with its last value, copied when a further value keeps the entry -
          * it keeps its key then.
          */
-        bool RemoveFirst( TKey& key, TValue& value )
+        template<class QValue, class QTarget = valuetarget<QValue, TValue>>
+        bool RemoveFirst( TKey& key, QValue& value )
         {
-            bool success = false;
+            QTarget& target  = value;
+            bool     success = false;
 
             _items.Lock();
             {
@@ -1188,7 +1228,7 @@ class multimap: public ISerializable, public allocator<A>
                         key = entry_p->key;
                     }
 
-                    value   = std::move( entry_p->value );
+                    target  = std::move( entry_p->value );
                     success = true;
 
                     remove( entry_p );
@@ -1303,8 +1343,10 @@ class multimap: public ISerializable, public allocator<A>
          * as GetFirst(), and copies the key and the primary value of that entry;
          * both stay unchanged when it returns nullptr.
          */
-        iterator GetFirst( TKey& key, TValue& value ) const
+        template<class QValue, class QTarget = valuetarget<QValue, TValue>>
+        iterator GetFirst( TKey& key, QValue& value ) const
         {
+            QTarget& target = value;
             iterator it;
 
             _items.Lock();
@@ -1312,8 +1354,8 @@ class multimap: public ISerializable, public allocator<A>
 
                 if( it = _items.GetHead(); it != nullptr )
                 {
-                    key   = it->key;
-                    value = it->value;
+                    key    = it->key;
+                    target = it->value;
                 }
 
             }
@@ -1326,15 +1368,18 @@ class multimap: public ISerializable, public allocator<A>
          * as GetNext( it ), and copies key and primary value as
          * GetFirst( key, value ).
          */
-        iterator GetNext( iterator it, TKey& key, TValue& value ) const
+        template<class QValue, class QTarget = valuetarget<QValue, TValue>>
+        iterator GetNext( iterator it, TKey& key, QValue& value ) const
         {
+            QTarget& target = value;
+
             _items.Lock();
             {
 
                 if( it = _items.GetNext( it ); it != nullptr )
                 {
-                    key   = it->key;
-                    value = it->value;
+                    key    = it->key;
+                    target = it->value;
                 }
 
             }
@@ -1347,15 +1392,18 @@ class multimap: public ISerializable, public allocator<A>
          * as GetPrev( it ), and copies key and primary value as
          * GetFirst( key, value ).
          */
-        iterator GetPrev( iterator it, TKey& key, TValue& value ) const
+        template<class QValue, class QTarget = valuetarget<QValue, TValue>>
+        iterator GetPrev( iterator it, TKey& key, QValue& value ) const
         {
+            QTarget& target = value;
+
             _items.Lock();
             {
 
                 if( it = _items.GetPrev( it ); it != nullptr )
                 {
-                    key   = it->key;
-                    value = it->value;
+                    key    = it->key;
+                    target = it->value;
                 }
 
             }
@@ -1368,8 +1416,10 @@ class multimap: public ISerializable, public allocator<A>
          * as GetLast(), and copies key and primary value as
          * GetFirst( key, value ).
          */
-        iterator GetLast( TKey& key, TValue& value ) const
+        template<class QValue, class QTarget = valuetarget<QValue, TValue>>
+        iterator GetLast( TKey& key, QValue& value ) const
         {
+            QTarget& target = value;
             iterator it;
 
             _items.Lock();
@@ -1377,8 +1427,8 @@ class multimap: public ISerializable, public allocator<A>
 
                 if( it = _items.GetTail(); it != nullptr )
                 {
-                    key   = it->key;
-                    value = it->value;
+                    key    = it->key;
+                    target = it->value;
                 }
 
             }

@@ -96,7 +96,9 @@ namespace mA
  * that takes it over frees it where it came from. a pointer built
  * without arguments is empty; operator () allocates and constructs.
  * unique_ptr<T[], A> is the array form, unique_ptr<void> the carrier
- * for any of them.
+ * for any of them. a pointer of another policy, unique_ptr<T, A>, is a
+ * unique_ptr<T> and brings only its constructors and assignments: code
+ * written for the default policy takes a pointer of every policy.
  *
  * whatever changes what a pointer holds runs under the scheduler lock
  * (LockScheduler()): the constructors and the destructor of T, and
@@ -128,12 +130,28 @@ namespace mA
  * pointer is empty, !p tells
  */
 template<class T, class A = void>
-class unique_ptr final: public allocator<A>
+class unique_ptr;
+
+namespace smart
+{
+    /*
+     * true for a unique_ptr of any type and policy, also for the carrier.
+     */
+    template<class X>
+    struct is_unique: std::false_type { };
+
+    template<class T, class A>
+    struct is_unique<unique_ptr<T, A>>: std::true_type { };
+
+};
+
+template<class T>
+class unique_ptr<T, void>: public allocator<void>
 {
     public:
         using element_type = T;
 
-    private:
+    protected:
         /*
          * true for every unique_ptr with the SAME element type T, whatever its
          * allocator.
@@ -245,22 +263,6 @@ class unique_ptr final: public allocator<A>
         }
 
         /*
-         * as unique_ptr( const unique_ptr& other ), from a pointer of another
-         * allocator policy: the block keeps its deallocator and goes back to A2.
-         */
-        template<class A2>
-        unique_ptr( const unique_ptr<T, A2>& other )
-            : unique_ptr( reinterpret_cast<const unique_ptr&>( other ) )
-        {
-        }
-
-//        template<class A2>
-//        unique_ptr( unique_ptr<T, A2>&& other )
-//            : unique_ptr( reinterpret_cast<const unique_ptr&>( other ) )
-//        {
-//        }
-
-        /*
          * takes the object of a pointer to a class T2 derived from T over, as
          * unique_ptr( const unique_ptr& other ); other is empty afterwards. T needs
          * a virtual destructor, see below, and must be the first base of T2: the
@@ -269,10 +271,10 @@ class unique_ptr final: public allocator<A>
         /*
          * CONVERTING TO A BASE: THE BASE NEEDS A VIRTUAL DESTRUCTOR
          *
-         * these constructors and the matching assignments reinterpret the
-         * whole carrier, so the destination holds a unique_ptr<Base> and
-         * release() destroys through the STATIC type - it calls
-         * _data_p->~T() with T = Base.
+         * these constructors and the matching assignments take the block over
+         * as it is, so the destination holds a unique_ptr<Base> and release()
+         * destroys through the STATIC type - it calls _data_p->~T() with
+         * T = Base.
          *
          * with a virtual ~Base that is correct and ~Derived runs. with a
          * NON-VIRTUAL ~Base the derived part is silently never destroyed.
@@ -286,8 +288,12 @@ class unique_ptr final: public allocator<A>
          */
         template<class T2, class A2, typename std::enable_if<std::is_base_of<T, T2>::value && !std::is_same<T, T2>::value, void>::type* = nullptr>
         unique_ptr( const unique_ptr<T2, A2>& other )
-            : unique_ptr( reinterpret_cast<const unique_ptr&>( other ) )
         {
+            LockScheduler()
+            {
+                claim( other );
+            }
+            UnlockScheduler();
         }
 
         /*
@@ -298,14 +304,12 @@ class unique_ptr final: public allocator<A>
          * variadic constructor wins here and placement-news T from the smart
          * pointer itself.
          *
-         * !is_same keeps the same-T case out on purpose: for T2 == T the
-         * conversion operator further down already provides a route, and a
-         * second one makes copy-initialization ambiguous. measured, not
-         * reasoned - it is Pe348 on a by-value parameter
+         * !is_same keeps the same-T case out on purpose: for T2 == T the copy
+         * constructor is the route, for a pointer of every policy
          */
         template<class T2, class A2, typename std::enable_if<std::is_base_of<T, T2>::value && !std::is_same<T, T2>::value, void>::type* = nullptr>
         unique_ptr( unique_ptr<T2, A2>& other )
-            : unique_ptr( reinterpret_cast<const unique_ptr&>( other ) )
+            : unique_ptr( static_cast<const unique_ptr<T2, A2>&>( other ) )
         {
         }
 
@@ -314,7 +318,7 @@ class unique_ptr final: public allocator<A>
          */
         template<class T2, class A2, typename std::enable_if<std::is_base_of<T, T2>::value && !std::is_same<T, T2>::value, void>::type* = nullptr>
         unique_ptr( unique_ptr<T2, A2>&& other )
-            : unique_ptr( reinterpret_cast<const unique_ptr&>( other ) )
+            : unique_ptr( static_cast<const unique_ptr<T2, A2>&>( other ) )
         {
         }
 
@@ -347,25 +351,6 @@ class unique_ptr final: public allocator<A>
         }
 
         /*
-         * as operator = ( const unique_ptr& other ), from a pointer of another
-         * allocator policy: the block keeps its deallocator.
-         */
-        template<class A2>
-        const unique_ptr& operator = ( const unique_ptr<T, A2>& other )
-        {
-            return( operator = ( reinterpret_cast<const unique_ptr&>( other ) ) );
-        }
-
-        /*
-         * as above, for an rvalue.
-         */
-        template<class A2>
-        const unique_ptr& operator = ( unique_ptr<T, A2>&& other )
-        {
-            return( operator = ( reinterpret_cast<const unique_ptr&>( other ) ) );
-        }
-
-        /*
          * as operator = ( const unique_ptr& other ), from a pointer to a class T2
          * derived from T; as for the converting constructor, T needs a virtual
          * destructor and must be the first base of T2.
@@ -373,7 +358,8 @@ class unique_ptr final: public allocator<A>
         template<class T2, class A2, typename std::enable_if<std::is_base_of<T, T2>::value && !std::is_same<T, T2>::value, void>::type* = nullptr>
         const unique_ptr& operator = ( const unique_ptr<T2, A2>& other )
         {
-            return( operator = ( reinterpret_cast<const unique_ptr&>( other ) ) );
+            operator () ( other );
+            return( *this );
         }
 
         /*
@@ -382,7 +368,8 @@ class unique_ptr final: public allocator<A>
         template<class T2, class A2, typename std::enable_if<std::is_base_of<T, T2>::value && !std::is_same<T, T2>::value, void>::type* = nullptr>
         const unique_ptr& operator = ( unique_ptr<T2, A2>&& other )
         {
-            return( operator = ( reinterpret_cast<const unique_ptr&>( other ) ) );
+            operator () ( other );
+            return( *this );
         }
 
         /*
@@ -400,17 +387,6 @@ class unique_ptr final: public allocator<A>
         }
 
         /*
-         * as operator () ( const unique_ptr& source ), from a pointer of another
-         * allocator policy.
-         */
-        template<class A2>
-        mP_INLINE
-        T *operator () ( const unique_ptr<T, A2>& source )
-        {
-            return( operator () ( reinterpret_cast<const unique_ptr&>( source ) ) );
-        }
-
-        /*
          * as operator () ( const unique_ptr& source ), from a pointer to a class T2
          * derived from T; as for the converting constructor, T needs a virtual
          * destructor and must be the first base of T2.
@@ -419,7 +395,14 @@ class unique_ptr final: public allocator<A>
         mP_INLINE
         T *operator () ( const unique_ptr<T2, A2>& source )
         {
-            return( operator () ( reinterpret_cast<const unique_ptr&>( source ) ) );
+            LockScheduler()
+            {
+                release<false>();
+                claim( source );
+            }
+            UnlockScheduler();
+
+            return( _data_p );
         }
 
         /*
@@ -429,7 +412,7 @@ class unique_ptr final: public allocator<A>
         mP_INLINE
         T *operator () ( unique_ptr<T2, A2>& source )
         {
-            return( operator () ( reinterpret_cast<const unique_ptr&>( source ) ) );
+            return( operator () ( static_cast<const unique_ptr<T2, A2>&>( source ) ) );
         }
 
         /*
@@ -439,7 +422,7 @@ class unique_ptr final: public allocator<A>
         mP_INLINE
         T *operator () ( unique_ptr<T2, A2>&& source )
         {
-            return( operator () ( reinterpret_cast<const unique_ptr&>( source ) ) );
+            return( operator () ( static_cast<const unique_ptr<T2, A2>&>( source ) ) );
         }
 
         /*
@@ -617,17 +600,18 @@ class unique_ptr final: public allocator<A>
         }
 
         /*
-         * as copy( const unique_ptr& source ), from a pointer of another policy or
-         * to a class T2 derived from T; source keeps its object. of a T2 only its
-         * part T is copied: the new object is a T.
+         * as copy( const unique_ptr& source ), from a pointer to a class T2 derived
+         * from T; source keeps its object. of a T2 only its part T is copied: the
+         * new object is a T.
          */
         /*
-         * without this and the one below, a const source of another policy,
-         * every source of a derived class and a carrier reach
-         * copy( const unique_ptr& ) through a temporary built by a converting
-         * constructor, which takes the object of source over and destroys it
+         * without this and the one below, a source of a derived class and a
+         * carrier reach copy( const unique_ptr& ) through a temporary built by a
+         * converting constructor, which takes the object of source over and
+         * destroys it. a pointer to a T stays out: it goes to the form above,
+         * which knows the pointer itself
          */
-        template<class T2, class A2, typename std::enable_if<std::is_same<T, T2>::value || std::is_base_of<T, T2>::value, void>::type* = nullptr>
+        template<class T2, class A2, typename std::enable_if<std::is_base_of<T, T2>::value && !std::is_same<T, T2>::value, void>::type* = nullptr>
         mP_INLINE
         void copy( const unique_ptr<T2, A2>& source )
         {
@@ -795,17 +779,6 @@ class unique_ptr final: public allocator<A>
             }
 
             return( equal );
-        }
-
-        /*
-         * pointer cast where only the allocator is different: the same pointer,
-         * seen as a unique_ptr<T, A2>& - nothing moves, and it keeps allocating
-         * from A.
-         */
-        template<class A2>
-        operator unique_ptr<T, A2>& ()
-        {
-            return( reinterpret_cast<unique_ptr<T, A2>&>( *this ) );
         }
 
         // underlying pointer operations :
@@ -1064,7 +1037,22 @@ class unique_ptr final: public allocator<A>
             other.restore<false>();
         }
 
-        friend class unique_ptr<void>;
+        /*
+         * the same from a pointer to a class T2 derived from T.
+         */
+        template<class T2, class A2>
+        mP_INLINE
+        void claim( const unique_ptr<T2, A2>& other )
+        {
+            _data_p   = other._data_p;
+            _elements = other._elements;
+            this->_d  = other._d;
+
+            other.template restore<false>();
+        }
+
+        template<class T2, class A2>
+        friend class unique_ptr;
 };
 
 /*
@@ -1078,8 +1066,8 @@ class unique_ptr final: public allocator<A>
  * there are a constructor and an assignment from a C string and from a
  * std::string, which copy the terminator along, and strlen() and ToString().
  */
-template<class T, class A>
-class unique_ptr<T[], A> final: public allocator<A>
+template<class T>
+class unique_ptr<T[], void>: public allocator<void>
 {
     public:
         using element_type = T;
@@ -1146,22 +1134,6 @@ class unique_ptr<T[], A> final: public allocator<A>
             : unique_ptr( static_cast<const unique_ptr&>( other ) )
         {
         }
-
-        /*
-         * as unique_ptr( const unique_ptr& other ), from an array of another
-         * allocator policy: the block keeps its deallocator.
-         */
-        template<class A2>
-        unique_ptr( const unique_ptr<T[], A2>& other )
-            : unique_ptr( reinterpret_cast<const unique_ptr&>( other ) )
-        {
-        }
-
-//        template<class A2>
-//        unique_ptr( unique_ptr<T[], A2>&& other )
-//            : unique_ptr( reinterpret_cast<const unique_ptr&>( other ) )
-//        {
-//        }
 
         /*
          * T = char only: a copy of the C string c with its terminator, so
@@ -1234,25 +1206,6 @@ class unique_ptr<T[], A> final: public allocator<A>
         {
             operator () ( other );
             return( *this );
-        }
-
-        /*
-         * as operator = ( const unique_ptr& other ), from an array of another
-         * allocator policy.
-         */
-        template<class A2>
-        const unique_ptr& operator = ( const unique_ptr<T[], A2>& other )
-        {
-            return( operator = ( reinterpret_cast<const unique_ptr&>( other ) ) );
-        }
-
-        /*
-         * as above, for an rvalue.
-         */
-        template<class A2>
-        const unique_ptr& operator = ( unique_ptr<T[], A2>&& other )
-        {
-            return( operator = ( reinterpret_cast<const unique_ptr&>( other ) ) );
         }
 
         /*
@@ -1442,6 +1395,28 @@ class unique_ptr<T[], A> final: public allocator<A>
         }
 
         /*
+         * as operator () ( const unique_ptr& source ), with a copy of the elements of a vector,
+         * or for T = char of a string with its terminator, in a new array from the
+         * policy of this one.
+         */
+        T *operator () ( const std::vector<T>& source )
+        {
+            return( operator () ( make( source.data(), source.size() ) ) );
+        }
+
+        template<class Q = T, typename std::enable_if<std::is_same<Q, char>::value, Q>::type* = nullptr>
+        T *operator () ( const char c[] )
+        {
+            return( operator () ( make( c, std::strlen( c ) + 1 ) ) );
+        }
+
+        template<class Q = T, typename std::enable_if<std::is_same<Q, char>::value, Q>::type* = nullptr>
+        T *operator () ( const std::string& s )
+        {
+            return( operator () ( make( s.c_str(), s.length() + 1 ) ) );
+        }
+
+        /*
          * destroys and frees the array it holds and takes the array of source
          * over; source is empty afterwards - also through a const reference. with
          * itself nothing changes. returns the address it holds now.
@@ -1480,25 +1455,13 @@ class unique_ptr<T[], A> final: public allocator<A>
         }
 
         /*
-         * as copy( const unique_ptr& source ), from an array of another policy;
-         * source keeps its own.
-         */
-        /*
-         * without this and the one below, a const source of another policy and
-         * a carrier reach copy( const unique_ptr& ) through a temporary built by
-         * a converting constructor, which takes the array of source over and
-         * destroys it
-         */
-        template<class A2>
-        mP_INLINE
-        void copy( const unique_ptr<T[], A2>& source )
-        {
-            operator () ( source.get(), source.elements() );
-        }
-
-        /*
          * as copy( const unique_ptr& source ), from a carrier that holds an array
          * of T, or one T; source keeps it. nothing is checked.
+         */
+        /*
+         * without this a carrier reaches copy( const unique_ptr& ) through a
+         * temporary built by a converting constructor, which takes the array of
+         * source over and destroys it
          */
         template<class A2>
         mP_INLINE
@@ -1636,17 +1599,6 @@ class unique_ptr<T[], A> final: public allocator<A>
             }
 
             return( equal );
-        }
-
-        /*
-         * pointer cast where only the allocator is different: the same array,
-         * seen as a unique_ptr<T[], A2>& - nothing moves, and it keeps allocating
-         * from A.
-         */
-        template<class A2>
-        operator unique_ptr<T[], A2>& ()
-        {
-            return( reinterpret_cast<unique_ptr<T[], A2>&>( *this ) );
         }
 
         /*
@@ -1976,6 +1928,20 @@ class unique_ptr<T[], A> final: public allocator<A>
             this->_d  = other._d;
 
             other.restore<false>();
+        }
+
+        /*
+         * a new array with a copy of the n elements of source, from the policy of
+         * this one.
+         */
+        unique_ptr make( const T source[], size_t n ) const
+        {
+            unique_ptr array;
+
+            array.setPolicy( this->_a, this->_myD );
+            array( source, n );
+
+            return( array );
         }
 
         friend class unique_ptr<void>;
@@ -2435,8 +2401,8 @@ class unique_ptr<void> final: public allocator<void>
         friend class unique_ptr;
 };
 
-template<class T, class A>
-unique_ptr<T, A>::unique_ptr( const unique_ptr<void>& other )
+template<class T>
+unique_ptr<T, void>::unique_ptr( const unique_ptr<void>& other )
 {
     LockScheduler()
     {
@@ -2449,8 +2415,40 @@ unique_ptr<T, A>::unique_ptr( const unique_ptr<void>& other )
     UnlockScheduler();
 }
 
-template<class T, class A>
-const unique_ptr<T, A>& unique_ptr<T, A>::operator = ( const unique_ptr<void>& other )
+template<class T>
+const unique_ptr<T, void>& unique_ptr<T, void>::operator = ( const unique_ptr<void>& other )
+{
+    LockScheduler()
+    {
+        release();
+
+        _data_p   = (T *) other._data_p;
+        _elements = other._elements;
+        this->_d  = other._d;
+
+        other.restore<false>();
+    }
+    UnlockScheduler();
+
+    return( *this );
+}
+
+template<class T>
+unique_ptr<T[], void>::unique_ptr( const unique_ptr<void>& other )
+{
+    LockScheduler()
+    {
+        _data_p   = (T *) other._data_p;
+        _elements = other._elements;
+        this->_d  = other._d;
+
+        other.restore<false>();
+    }
+    UnlockScheduler();
+}
+
+template<class T>
+const unique_ptr<T[], void>& unique_ptr<T[], void>::operator = ( const unique_ptr<void>& other )
 {
     LockScheduler()
     {
@@ -2467,37 +2465,281 @@ const unique_ptr<T, A>& unique_ptr<T, A>::operator = ( const unique_ptr<void>& o
     return( *this );
 }
 
+/*
+ * unique_ptr<T, A> - a unique_ptr that takes its memory from the policy A
+ *
+ * it is a unique_ptr<T> and brings only its constructors and assignments. it
+ * keeps its policy, also when it takes over a block of another one: that block
+ * goes back where it came from, and the next one comes from A.
+ */
 template<class T, class A>
-unique_ptr<T[], A>::unique_ptr( const unique_ptr<void>& other )
+class unique_ptr final: public unique_ptr<T, void>
 {
-    LockScheduler()
-    {
-        _data_p   = (T *) other._data_p;
-        _elements = other._elements;
-        this->_d  = other._d;
+    public:
+        /*
+         * creates an empty pointer.
+         */
+        unique_ptr()
+        {
+            this->setPolicy( &A::allocate, &A::deallocate );
+        }
 
-        other.restore<false>();
-    }
-    UnlockScheduler();
-}
+        /*
+         * a new object from A, a copy of source.
+         */
+        unique_ptr( const T& source )
+            : unique_ptr()
+        {
+            unique_ptr<T, void>::operator () ( source );
+        }
 
+        /*
+         * as operator () ( args... ): a new object from A, constructed from args, a
+         * copy of *p for a T *p, or the object of a pointer to a class derived from
+         * T. a pointer to T, of any policy, and a carrier go to the constructors
+         * below.
+         */
+        template<class... Args,
+                 typename std::enable_if<
+                     !( sizeof...(Args) == 1 &&
+                        ( unique_ptr<T, void>::template is_same_carrier<typename std::decay<Args>::type>::value && ... ) )
+                 >::type* = nullptr>
+        unique_ptr( Args&&... args )
+            : unique_ptr()
+        {
+            unique_ptr<T, void>::operator () ( std::forward<Args>( args )... );
+        }
+
+        /*
+         * takes the object of other over; other is empty afterwards, as with
+         * unique_ptr<T>.
+         */
+        unique_ptr( const unique_ptr& other )
+            : unique_ptr()
+        {
+            unique_ptr<T, void>::operator () ( other );
+        }
+
+        unique_ptr( unique_ptr&& other )
+            : unique_ptr( static_cast<const unique_ptr&>( other ) )
+        {
+        }
+
+        /*
+         * as above, from a pointer of another policy. explicit: a function that takes
+         * a const unique_ptr<T, A>& would empty the pointer of its caller unseen.
+         */
+        template<class X, typename std::enable_if<std::is_base_of<unique_ptr<T, void>, X>::value, void>::type* = nullptr>
+        explicit unique_ptr( const X& other )
+            : unique_ptr()
+        {
+            unique_ptr<T, void>::operator () ( other );
+        }
+
+        /*
+         * takes the object out of a carrier, as unique_ptr<T> does.
+         */
+        unique_ptr( const unique_ptr<void>& other )
+            : unique_ptr()
+        {
+            unique_ptr<T, void>::operator = ( other );
+        }
+
+        /*
+         * destroys and frees what it holds and takes over the object of other, which
+         * is empty afterwards.
+         */
+        const unique_ptr& operator = ( const unique_ptr& other )
+        {
+            unique_ptr<T, void>::operator () ( other );
+            return( *this );
+        }
+
+        const unique_ptr& operator = ( unique_ptr&& other )
+        {
+            unique_ptr<T, void>::operator () ( other );
+            return( *this );
+        }
+
+        /*
+         * as above, from a unique_ptr of any policy, to T or to a class derived from
+         * T, and from a carrier. a template that takes only these: a value goes to
+         * the constructors above and gets its memory from A.
+         */
+        template<class X, typename std::enable_if<smart::is_unique<X>::value, void>::type* = nullptr>
+        const unique_ptr& operator = ( const X& other )
+        {
+            unique_ptr<T, void>::operator = ( other );
+            return( *this );
+        }
+
+        /*
+         * exchanges the objects, each with its deallocator; both keep their policy.
+         */
+        friend void swap( unique_ptr& first, unique_ptr& second )
+        {
+            swap( static_cast<unique_ptr<T, void>&>( first ), static_cast<unique_ptr<T, void>&>( second ) );
+        }
+
+};
+
+/*
+ * unique_ptr<T[], A> - the array form of the above: a unique_ptr<T[]> that takes
+ * its memory from the policy A
+ */
 template<class T, class A>
-const unique_ptr<T[], A>& unique_ptr<T[], A>::operator = ( const unique_ptr<void>& other )
+class unique_ptr<T[], A> final: public unique_ptr<T[], void>
 {
-    LockScheduler()
-    {
-        release();
+    public:
+        /*
+         * creates an empty array.
+         */
+        unique_ptr()
+        {
+            this->setPolicy( &A::allocate, &A::deallocate );
+        }
 
-        _data_p   = (T *) other._data_p;
-        _elements = other._elements;
-        this->_d  = other._d;
+        /*
+         * an array of n elements from A, as operator () ( n ).
+         */
+        explicit unique_ptr( size_t n )
+            : unique_ptr()
+        {
+            unique_ptr<T[], void>::operator () ( n );
+        }
 
-        other.restore<false>();
-    }
-    UnlockScheduler();
+        /*
+         * a copy of the n elements of source, or of the elements of a vector.
+         */
+        unique_ptr( const T source[], size_t n )
+            : unique_ptr()
+        {
+            unique_ptr<T[], void>::operator () ( source, n );
+        }
 
-    return( *this );
-}
+        unique_ptr( const std::vector<T>& source )
+            : unique_ptr()
+        {
+            unique_ptr<T[], void>::operator () ( source.data(), source.size() );
+        }
+
+        /*
+         * T = char only: a copy of a string with its terminator.
+         */
+        template<class Q = T, typename std::enable_if<std::is_same<Q, char>::value, Q>::type* = nullptr>
+        unique_ptr( const char c[] )
+            : unique_ptr()
+        {
+            unique_ptr<T[], void>::operator () ( c, std::strlen( c ) + 1 );
+        }
+
+        template<class Q = T, typename std::enable_if<std::is_same<Q, char>::value, Q>::type* = nullptr>
+        unique_ptr( const std::string& s )
+            : unique_ptr()
+        {
+            unique_ptr<T[], void>::operator () ( s.c_str(), s.length() + 1 );
+        }
+
+        /*
+         * takes the array of other over; other is empty afterwards.
+         */
+        unique_ptr( const unique_ptr& other )
+            : unique_ptr()
+        {
+            unique_ptr<T[], void>::operator () ( other );
+        }
+
+        unique_ptr( unique_ptr&& other )
+            : unique_ptr( static_cast<const unique_ptr&>( other ) )
+        {
+        }
+
+        /*
+         * as above, from an array of another policy; explicit, as for unique_ptr<T, A>.
+         */
+        template<class X, typename std::enable_if<std::is_base_of<unique_ptr<T[], void>, X>::value, void>::type* = nullptr>
+        explicit unique_ptr( const X& other )
+            : unique_ptr()
+        {
+            unique_ptr<T[], void>::operator () ( other );
+        }
+
+        /*
+         * takes the array out of a carrier, as unique_ptr<T[]> does.
+         */
+        unique_ptr( const unique_ptr<void>& other )
+            : unique_ptr()
+        {
+            unique_ptr<T[], void>::operator = ( other );
+        }
+
+        /*
+         * destroys and frees what it holds and takes over the array of other, which
+         * is empty afterwards.
+         */
+        const unique_ptr& operator = ( const unique_ptr& other )
+        {
+            unique_ptr<T[], void>::operator () ( other );
+            return( *this );
+        }
+
+        const unique_ptr& operator = ( unique_ptr&& other )
+        {
+            unique_ptr<T[], void>::operator () ( other );
+            return( *this );
+        }
+
+        /*
+         * as above, from an array of any policy and from a carrier.
+         */
+        template<class X, typename std::enable_if<smart::is_unique<X>::value, void>::type* = nullptr>
+        const unique_ptr& operator = ( const X& other )
+        {
+            unique_ptr<T[], void>::operator = ( other );
+            return( *this );
+        }
+
+        /*
+         * a copy of the elements of a vector or, for T = char, of a string with its
+         * terminator, in a new array from A.
+         */
+        const unique_ptr& operator = ( const std::vector<T>& v )
+        {
+            unique_ptr<T[], void>::operator = ( v );
+            return( *this );
+        }
+
+        template<class Q = T, typename std::enable_if<std::is_same<Q, char>::value, Q>::type* = nullptr>
+        const unique_ptr& operator = ( const char c[] )
+        {
+            unique_ptr<T[], void>::operator = ( c );
+            return( *this );
+        }
+
+        template<class Q = T, typename std::enable_if<std::is_same<Q, char>::value, Q>::type* = nullptr>
+        const unique_ptr& operator = ( const std::string& s )
+        {
+            unique_ptr<T[], void>::operator = ( s );
+            return( *this );
+        }
+
+        /*
+         * exchanges the arrays, each with its deallocator; both keep their policy.
+         */
+        friend void swap( unique_ptr& first, unique_ptr& second )
+        {
+            swap( static_cast<unique_ptr<T[], void>&>( first ), static_cast<unique_ptr<T[], void>&>( second ) );
+        }
+
+};
+
+/*
+ * unique_ptr p( x ) and unique_ptr p( &x ) without <...>: a pointer to the type of
+ * x, of the default policy
+ */
+template<class T> unique_ptr( const T& )  -> unique_ptr<T>;
+template<class T> unique_ptr( T * )       -> unique_ptr<T>;
+template<class T> unique_ptr( const T * ) -> unique_ptr<T>;
 
 /*
  * hands the object of p over to a new unique_ptr<T, A>; p is empty afterwards.
@@ -2508,7 +2750,7 @@ const unique_ptr<T[], A>& unique_ptr<T[], A>::operator = ( const unique_ptr<void
 template<class T, class A = void, class T2, class A2>
 unique_ptr<T, A> unique_cast( const unique_ptr<T2, A2>& p )
 {
-    return( unique_ptr<T, A>( reinterpret_cast<const unique_ptr<T, A>&>( p ) ) );
+    return( unique_ptr<T, A>( unique_ptr<void>( p ) ) );
 }
 
 /*
@@ -2519,7 +2761,7 @@ unique_ptr<T, A> unique_cast( const unique_ptr<T2, A2>& p )
 template<class T, class A = void, class T2, class A2>
 unique_ptr<T[], A> unique_cast( const unique_ptr<T2[], A2>& p )
 {
-    return( unique_ptr<T[], A>( reinterpret_cast<const unique_ptr<T[], A>&>( p ) ) );
+    return( unique_ptr<T[], A>( unique_ptr<void>( p ) ) );
 }
 
 /*
@@ -2534,7 +2776,10 @@ unique_ptr<T[], A> unique_cast( const unique_ptr<T2[], A2>& p )
  * kernel routes to its heap. as with unique_ptr the block keeps the
  * deallocator it came with. a pointer built without arguments is empty;
  * operator () allocates and constructs. shared_ptr<T[], A> is the array
- * form, shared_ptr<void> the carrier for any of them.
+ * form, shared_ptr<void> the carrier for any of them. a pointer of
+ * another policy, shared_ptr<T, A>, is a shared_ptr<T> and brings only its
+ * constructors and assignments: code written for the default policy takes
+ * a pointer of every policy.
  *
  * the count lives in mA::smart::base, in a counter of its own from the
  * global operator new - not from A. when that allocation fails it
@@ -2545,12 +2790,28 @@ unique_ptr<T[], A> unique_cast( const unique_ptr<T2[], A2>& p )
  * allocate and deallocate of A, are called inside it and must not wait.
  */
 template<class T, class A = void>
-class shared_ptr final: public mA::smart::base, public allocator<A>
+class shared_ptr;
+
+namespace smart
+{
+    /*
+     * true for a shared_ptr of any type and policy, also for the carrier.
+     */
+    template<class X>
+    struct is_shared: std::false_type { };
+
+    template<class T, class A>
+    struct is_shared<shared_ptr<T, A>>: std::true_type { };
+
+};
+
+template<class T>
+class shared_ptr<T, void>: public mA::smart::base, public allocator<void>
 {
     public:
         typedef T element_type;
 
-    private:
+    protected:
         /*
          * true for every shared_ptr with the SAME element type T, whatever its
          * allocator.
@@ -2655,16 +2916,6 @@ class shared_ptr final: public mA::smart::base, public allocator<A>
         }
 
         /*
-         * as shared_ptr( const shared_ptr& other ), from a pointer of another
-         * allocator policy: the block keeps its deallocator.
-         */
-        template<class A2>
-        shared_ptr( const shared_ptr<T, A2>& other )
-            : shared_ptr( reinterpret_cast<const shared_ptr&>( other ) )
-        {
-        }
-
-        /*
          * shares the object of a pointer to a class T2 derived from T, as
          * shared_ptr( const shared_ptr& other ). T needs a virtual destructor, see
          * below, and must be the first base of T2: the address is taken over as
@@ -2679,10 +2930,10 @@ class shared_ptr final: public mA::smart::base, public allocator<A>
         /*
          * CONVERTING TO A BASE: THE BASE NEEDS A VIRTUAL DESTRUCTOR
          *
-         * these constructors and the matching assignments reinterpret the
-         * whole carrier, so the destination holds a shared_ptr<Base> and
-         * release() destroys through the STATIC type - it calls
-         * _data_p->~T() with T = Base.
+         * these constructors and the matching assignments share the block as it
+         * is, so the destination holds a shared_ptr<Base> and release()
+         * destroys through the STATIC type - it calls _data_p->~T() with
+         * T = Base.
          *
          * with a virtual ~Base that is correct and ~Derived runs. with a
          * NON-VIRTUAL ~Base the derived part is silently never destroyed.
@@ -2696,7 +2947,7 @@ class shared_ptr final: public mA::smart::base, public allocator<A>
          */
         template<class T2, class A2, typename std::enable_if<std::is_base_of<T, T2>::value && !std::is_same<T, T2>::value, void>::type* = nullptr>
         shared_ptr( shared_ptr<T2, A2>& other )
-            : shared_ptr( reinterpret_cast<const shared_ptr&>( other ) )
+            : shared_ptr( static_cast<const shared_ptr<T2, A2>&>( other ) )
         {
         }
 
@@ -2705,8 +2956,12 @@ class shared_ptr final: public mA::smart::base, public allocator<A>
          */
         template<class T2, class A2, typename std::enable_if<std::is_base_of<T, T2>::value && !std::is_same<T, T2>::value, void>::type* = nullptr>
         shared_ptr( const shared_ptr<T2, A2>& other )
-            : shared_ptr( reinterpret_cast<const shared_ptr&>( other ) )
         {
+            LockScheduler()
+            {
+                claim( other );
+            }
+            UnlockScheduler();
         }
 
         /*
@@ -2714,15 +2969,9 @@ class shared_ptr final: public mA::smart::base, public allocator<A>
          */
         template<class T2, class A2, typename std::enable_if<std::is_base_of<T, T2>::value && !std::is_same<T, T2>::value, void>::type* = nullptr>
         shared_ptr( shared_ptr<T2, A2>&& other )
-            : shared_ptr( reinterpret_cast<const shared_ptr&>( other ) )
+            : shared_ptr( static_cast<const shared_ptr<T2, A2>&>( other ) )
         {
         }
-
-//        template<class A2>
-//        shared_ptr( shared_ptr<T, A2>&& other )
-//            : shared_ptr( reinterpret_cast<const shared_ptr&>( other ) )
-//        {
-//        }
 
         /*
          * shares the block of a shared_ptr<void> as a T: the count goes up, other
@@ -2783,25 +3032,6 @@ class shared_ptr final: public mA::smart::base, public allocator<A>
         }
 
         /*
-         * as operator = ( shared_ptr other ), from a pointer of another allocator
-         * policy.
-         */
-        template<class A2>
-        const shared_ptr& operator = ( const shared_ptr<T, A2>& other )
-        {
-            return( operator = ( reinterpret_cast<const shared_ptr&>( other ) ) );
-        }
-
-        /*
-         * as above, for an rvalue: it shares, and other keeps its share.
-         */
-        template<class A2>
-        const shared_ptr& operator = ( shared_ptr<T, A2>&& other )
-        {
-            return( operator = ( reinterpret_cast<const shared_ptr&>( other ) ) );
-        }
-
-        /*
          * as operator = ( shared_ptr other ), from a pointer to a class T2 derived
          * from T; as for the converting constructor, T needs a virtual destructor
          * and must be the first base of T2.
@@ -2814,7 +3044,7 @@ class shared_ptr final: public mA::smart::base, public allocator<A>
         template<class T2, class A2, typename std::enable_if<std::is_base_of<T, T2>::value && !std::is_same<T, T2>::value, void>::type* = nullptr>
         const shared_ptr& operator = ( const shared_ptr<T2, A2>& other )
         {
-            return( operator = ( reinterpret_cast<const shared_ptr&>( other ) ) );
+            return( operator = ( shared_ptr( other ) ) );
         }
 
         /*
@@ -2823,7 +3053,7 @@ class shared_ptr final: public mA::smart::base, public allocator<A>
         template<class T2, class A2, typename std::enable_if<std::is_base_of<T, T2>::value && !std::is_same<T, T2>::value, void>::type* = nullptr>
         const shared_ptr& operator = ( shared_ptr<T2, A2>&& other )
         {
-            return( operator = ( reinterpret_cast<const shared_ptr&>( other ) ) );
+            return( operator = ( shared_ptr( other ) ) );
         }
 
         /*
@@ -2864,17 +3094,6 @@ class shared_ptr final: public mA::smart::base, public allocator<A>
         }
 
         /*
-         * as operator () ( shared_ptr source ), from a pointer of another allocator
-         * policy.
-         */
-        template<class A2>
-        mP_INLINE
-        T *operator () ( const shared_ptr<T, A2>& source )
-        {
-            return( operator () ( reinterpret_cast<const shared_ptr&>( source ) ) );
-        }
-
-        /*
          * as operator () ( shared_ptr source ), from a pointer to a class T2
          * derived from T; as for the converting constructor, T needs a virtual
          * destructor and must be the first base of T2.
@@ -2883,7 +3102,7 @@ class shared_ptr final: public mA::smart::base, public allocator<A>
         mP_INLINE
         T *operator () ( const shared_ptr<T2, A2>& source )
         {
-            return( operator () ( reinterpret_cast<const shared_ptr&>( source ) ) );
+            return( operator () ( shared_ptr( source ) ) );
         }
 
         /*
@@ -2893,7 +3112,7 @@ class shared_ptr final: public mA::smart::base, public allocator<A>
         mP_INLINE
         T *operator () ( shared_ptr<T2, A2>& source )
         {
-            return( operator () ( reinterpret_cast<const shared_ptr&>( source ) ) );
+            return( operator () ( shared_ptr( source ) ) );
         }
 
         /*
@@ -2903,7 +3122,7 @@ class shared_ptr final: public mA::smart::base, public allocator<A>
         mP_INLINE
         T *operator () ( shared_ptr<T2, A2>&& source )
         {
-            return( operator () ( reinterpret_cast<const shared_ptr&>( source ) ) );
+            return( operator () ( shared_ptr( source ) ) );
         }
 
         /*
@@ -3146,17 +3365,6 @@ class shared_ptr final: public mA::smart::base, public allocator<A>
         }
 
         /*
-         * pointer cast where only the allocator is different: the same pointer,
-         * seen as a shared_ptr<T, A2>& - nothing moves, the count stays, and it
-         * keeps allocating from A.
-         */
-        template<class A2>
-        operator shared_ptr<T, A2>& ()
-        {
-            return( reinterpret_cast<shared_ptr<T, A2>&>( *this ) );
-        }
-
-        /*
          * true when it holds an object, false when it is empty.
          */
         /*
@@ -3313,11 +3521,10 @@ class shared_ptr final: public mA::smart::base, public allocator<A>
          */
         friend void swap( shared_ptr& first, shared_ptr& second )
         {
-            using std::swap;
 
             LockScheduler()
             {
-                swap( (mA::smart::base&) first, (mA::smart::base&) second );
+                first.swapCounter( second );
 
                 T      *swap_p = first._data_p;
                 first. _data_p = second._data_p;
@@ -3369,7 +3576,22 @@ class shared_ptr final: public mA::smart::base, public allocator<A>
             base::claim( other );
         }
 
-        friend class shared_ptr<void>;
+        /*
+         * the same from a pointer to a class T2 derived from T.
+         */
+        template<class T2, class A2>
+        mP_INLINE
+        void claim( const shared_ptr<T2, A2>& other )
+        {
+            _data_p   = other._data_p;
+            _elements = other._elements;
+            this->_d  = other._d;
+
+            base::claim( other );
+        }
+
+        template<class T2, class A2>
+        friend class shared_ptr;
 };
 
 /*
@@ -3384,8 +3606,8 @@ class shared_ptr final: public mA::smart::base, public allocator<A>
  * from a std::string, which copy the terminator along, and strlen() and
  * ToString().
  */
-template<class T, class A>
-class shared_ptr<T[], A> final: public mA::smart::base, public allocator<A>
+template<class T>
+class shared_ptr<T[], void>: public mA::smart::base, public allocator<void>
 {
     public:
         typedef T element_type;
@@ -3448,22 +3670,6 @@ class shared_ptr<T[], A> final: public mA::smart::base, public allocator<A>
             : shared_ptr( static_cast<const shared_ptr&>( other ) )
         {
         }
-
-        /*
-         * as shared_ptr( const shared_ptr& other ), from an array of another
-         * allocator policy: the block keeps its deallocator.
-         */
-        template<class A2>
-        shared_ptr( const shared_ptr<T[], A2>& other )
-            : shared_ptr( reinterpret_cast<const shared_ptr&>( other ) )
-        {
-        }
-
-//        template<class A2>
-//        shared_ptr( shared_ptr<T[], A2>&& other )
-//            : shared_ptr( reinterpret_cast<const shared_ptr&>( other ) )
-//        {
-//        }
 
         /*
          * shares the block of a shared_ptr<void> as an array: the count goes up,
@@ -3566,24 +3772,6 @@ class shared_ptr<T[], A> final: public mA::smart::base, public allocator<A>
         {
             swap( *this, other );
             return( *this );
-        }
-
-        /*
-         * as above, from an array of another allocator policy.
-         */
-        template<class A2>
-        const shared_ptr& operator = ( const shared_ptr<T[], A2>& other )
-        {
-            return( operator = ( reinterpret_cast<const shared_ptr&>( other ) ) );
-        }
-
-        /*
-         * as above, for an rvalue: it shares, and other keeps its share.
-         */
-        template<class A2>
-        const shared_ptr& operator = ( shared_ptr<T[], A2>&& other )
-        {
-            return( operator = ( reinterpret_cast<const shared_ptr&>( other ) ) );
         }
 
         /*
@@ -3754,6 +3942,28 @@ class shared_ptr<T[], A> final: public mA::smart::base, public allocator<A>
         }
 
         /*
+         * as operator () ( shared_ptr source ), with a copy of the elements of a
+         * vector, or for T = char of a string with its terminator, in a new array
+         * from the policy of this one.
+         */
+        T *operator () ( const std::vector<T>& source )
+        {
+            return( operator () ( make( source.data(), source.size() ) ) );
+        }
+
+        template<class Q = T, typename std::enable_if<std::is_same<Q, char>::value, Q>::type* = nullptr>
+        T *operator () ( const char c[] )
+        {
+            return( operator () ( make( c, std::strlen( c ) + 1 ) ) );
+        }
+
+        template<class Q = T, typename std::enable_if<std::is_same<Q, char>::value, Q>::type* = nullptr>
+        T *operator () ( const std::string& s )
+        {
+            return( operator () ( make( s.c_str(), s.length() + 1 ) ) );
+        }
+
+        /*
          * shares the array of source and lets go of its own, as operator =;
          * returns the address it holds now.
          */
@@ -3881,17 +4091,6 @@ class shared_ptr<T[], A> final: public mA::smart::base, public allocator<A>
             }
 
             return( equal );
-        }
-
-        /*
-         * pointer cast where only the allocator is different: the same array,
-         * seen as a shared_ptr<T[], A2>& - nothing moves, the count stays, and it
-         * keeps allocating from A.
-         */
-        template<class A2>
-        operator shared_ptr<T[], A2>& ()
-        {
-            return( reinterpret_cast<shared_ptr<T[], A2>&>( *this ) );
         }
 
         /*
@@ -4139,11 +4338,10 @@ class shared_ptr<T[], A> final: public mA::smart::base, public allocator<A>
          */
         friend void swap( shared_ptr& first, shared_ptr& second )
         {
-            using std::swap;
 
             LockScheduler()
             {
-                swap( (mA::smart::base&) first, (mA::smart::base&) second );
+                first.swapCounter( second );
 
                 T      *swap_p = first._data_p;
                 first. _data_p = second._data_p;
@@ -4200,6 +4398,20 @@ class shared_ptr<T[], A> final: public mA::smart::base, public allocator<A>
             this->_d  = other._d;
 
             base::claim( other );
+        }
+
+        /*
+         * a new array with a copy of the n elements of source, from the policy of
+         * this one.
+         */
+        shared_ptr make( const T source[], size_t n ) const
+        {
+            shared_ptr array;
+
+            array.setPolicy( this->_a, this->_myD );
+            array( source, n );
+
+            return( array );
         }
 
         friend class shared_ptr<void>;
@@ -4588,11 +4800,10 @@ class shared_ptr<void> final: public mA::smart::base, public allocator<void>
          */
         friend void swap( shared_ptr& first, shared_ptr& second )
         {
-            using std::swap;
 
             LockScheduler()
             {
-                swap( (mA::smart::base&) first, (mA::smart::base&) second );
+                first.swapCounter( second );
 
                 void   *swap_p = first._data_p;
                 first. _data_p = second._data_p;
@@ -4692,8 +4903,8 @@ class shared_ptr<void> final: public mA::smart::base, public allocator<void>
         friend class shared_ptr;
 };
 
-template<class T, class A>
-shared_ptr<T, A>::shared_ptr( const shared_ptr<void>& other )
+template<class T>
+shared_ptr<T, void>::shared_ptr( const shared_ptr<void>& other )
 {
     LockScheduler()
     {
@@ -4706,8 +4917,40 @@ shared_ptr<T, A>::shared_ptr( const shared_ptr<void>& other )
     UnlockScheduler();
 }
 
-template<class T, class A>
-const shared_ptr<T, A>& shared_ptr<T, A>::operator = ( const shared_ptr<void>& other )
+template<class T>
+const shared_ptr<T, void>& shared_ptr<T, void>::operator = ( const shared_ptr<void>& other )
+{
+    LockScheduler()
+    {
+        release();
+
+        _data_p   = (T *) other._data_p;
+        _elements = other._elements;
+        this->_d  = other._d;
+
+        base::claim( other );
+    }
+    UnlockScheduler();
+
+    return( *this );
+}
+
+template<class T>
+shared_ptr<T[], void>::shared_ptr( const shared_ptr<void>& other )
+{
+    LockScheduler()
+    {
+        _data_p   = (T *) other._data_p;
+        _elements = other._elements;
+        this->_d  = other._d;
+
+        base::claim( other );
+    }
+    UnlockScheduler();
+}
+
+template<class T>
+const shared_ptr<T[], void>& shared_ptr<T[], void>::operator = ( const shared_ptr<void>& other )
 {
     LockScheduler()
     {
@@ -4724,37 +4967,350 @@ const shared_ptr<T, A>& shared_ptr<T, A>::operator = ( const shared_ptr<void>& o
     return( *this );
 }
 
+/*
+ * shared_ptr<T, A> - a shared_ptr that takes its memory from the policy A
+ *
+ * it is a shared_ptr<T> and brings only its constructors and assignments. it
+ * keeps its policy, also when it shares a block of another one: that block goes
+ * back where it came from, and the next one comes from A.
+ */
 template<class T, class A>
-shared_ptr<T[], A>::shared_ptr( const shared_ptr<void>& other )
+class shared_ptr final: public shared_ptr<T, void>
 {
-    LockScheduler()
-    {
-        _data_p   = (T *) other._data_p;
-        _elements = other._elements;
-        this->_d  = other._d;
+    public:
+        /*
+         * creates an empty pointer.
+         */
+        shared_ptr()
+        {
+            this->setPolicy( &A::allocate, &A::deallocate );
+        }
 
-        base::claim( other );
-    }
-    UnlockScheduler();
-}
+        /*
+         * a new object from A, a copy of source.
+         */
+        shared_ptr( const T& source )
+            : shared_ptr()
+        {
+            shared_ptr<T, void>::operator () ( source );
+        }
 
+        /*
+         * as operator () ( args... ): a new object from A, constructed from args, a
+         * copy of *p for a T *p, or the object of a pointer to a class derived from
+         * T. a pointer to T, of any policy, and a carrier go to the constructors
+         * below.
+         */
+        template<class... Args,
+                 typename std::enable_if<
+                     !( sizeof...(Args) == 1 &&
+                        ( shared_ptr<T, void>::template is_same_carrier<typename std::decay<Args>::type>::value && ... ) )
+                 >::type* = nullptr>
+        shared_ptr( Args&&... args )
+            : shared_ptr()
+        {
+            shared_ptr<T, void>::operator () ( std::forward<Args>( args )... );
+        }
+
+        /*
+         * shares the object of other, which keeps its share: the move constructor
+         * as well, as with shared_ptr<T>.
+         */
+        shared_ptr( const shared_ptr& other )
+            : shared_ptr()
+        {
+            shared_ptr<T, void>::operator = ( other );
+        }
+
+        shared_ptr( shared_ptr&& other )
+            : shared_ptr( static_cast<const shared_ptr&>( other ) )
+        {
+        }
+
+        /*
+         * as above, from a pointer of another policy.
+         */
+        template<class X, typename std::enable_if<std::is_base_of<shared_ptr<T, void>, X>::value, void>::type* = nullptr>
+        shared_ptr( const X& other )
+            : shared_ptr()
+        {
+            shared_ptr<T, void>::operator = ( other );
+        }
+
+        /*
+         * shares the block of a carrier, as shared_ptr<T> does.
+         */
+        shared_ptr( const shared_ptr<void>& other )
+            : shared_ptr()
+        {
+            shared_ptr<T, void>::operator = ( other );
+        }
+
+        /*
+         * takes the object of a unique_ptr of any policy over; other is empty
+         * afterwards.
+         */
+        template<class A2>
+        shared_ptr( unique_ptr<T, A2>& other )
+            : shared_ptr()
+        {
+            shared_ptr<T, void>::operator = ( other );
+        }
+
+        template<class A2>
+        shared_ptr( const unique_ptr<T, A2>& other )
+            : shared_ptr( const_cast<unique_ptr<T, A2>&>( other ) )
+        {
+        }
+
+        template<class A2>
+        shared_ptr( unique_ptr<T, A2>&& other )
+            : shared_ptr( static_cast<unique_ptr<T, A2>&>( other ) )
+        {
+        }
+
+        /*
+         * shares the object of other and lets go of its own.
+         */
+        const shared_ptr& operator = ( const shared_ptr& other )
+        {
+            shared_ptr<T, void>::operator = ( other );
+            return( *this );
+        }
+
+        const shared_ptr& operator = ( shared_ptr&& other )
+        {
+            shared_ptr<T, void>::operator = ( other );
+            return( *this );
+        }
+
+        /*
+         * as above, from a shared_ptr of any policy, to T or to a class derived from
+         * T, and from a carrier. a template that takes only these: a value goes to
+         * the constructors above and gets its memory from A.
+         */
+        template<class X, typename std::enable_if<smart::is_shared<X>::value, void>::type* = nullptr>
+        const shared_ptr& operator = ( const X& other )
+        {
+            shared_ptr<T, void>::operator = ( other );
+            return( *this );
+        }
+
+        /*
+         * lets go of its object and takes that of a unique_ptr of any policy over;
+         * other is empty afterwards.
+         */
+        template<class A2>
+        const shared_ptr& operator = ( unique_ptr<T, A2>& other )
+        {
+            shared_ptr<T, void>::operator = ( other );
+            return( *this );
+        }
+
+        /*
+         * exchanges what the two hold, each with its deallocator; both keep their
+         * policy.
+         */
+        friend void swap( shared_ptr& first, shared_ptr& second )
+        {
+            swap( static_cast<shared_ptr<T, void>&>( first ), static_cast<shared_ptr<T, void>&>( second ) );
+        }
+
+};
+
+/*
+ * shared_ptr<T[], A> - the array form of the above: a shared_ptr<T[]> that takes
+ * its memory from the policy A
+ */
 template<class T, class A>
-const shared_ptr<T[], A>& shared_ptr<T[], A>::operator = ( const shared_ptr<void>& other )
+class shared_ptr<T[], A> final: public shared_ptr<T[], void>
 {
-    LockScheduler()
-    {
-        release();
+    public:
+        /*
+         * creates an empty pointer.
+         */
+        shared_ptr()
+        {
+            this->setPolicy( &A::allocate, &A::deallocate );
+        }
 
-        _data_p   = (T *) other._data_p;
-        _elements = other._elements;
-        this->_d  = other._d;
+        /*
+         * an array of n elements from A, as operator () ( n ).
+         */
+        explicit shared_ptr( size_t n )
+            : shared_ptr()
+        {
+            shared_ptr<T[], void>::operator () ( n );
+        }
 
-        base::claim( other );
-    }
-    UnlockScheduler();
+        /*
+         * a copy of the n elements of source, or of the elements of a vector.
+         */
+        shared_ptr( const T source[], size_t n )
+            : shared_ptr()
+        {
+            shared_ptr<T[], void>::operator () ( source, n );
+        }
 
-    return( *this );
-}
+        shared_ptr( const std::vector<T>& source )
+            : shared_ptr()
+        {
+            shared_ptr<T[], void>::operator () ( source.data(), source.size() );
+        }
+
+        /*
+         * T = char only: a copy of a string with its terminator.
+         */
+        template<class Q = T, typename std::enable_if<std::is_same<Q, char>::value, Q>::type* = nullptr>
+        shared_ptr( const char c[] )
+            : shared_ptr()
+        {
+            shared_ptr<T[], void>::operator () ( c, std::strlen( c ) + 1 );
+        }
+
+        template<class Q = T, typename std::enable_if<std::is_same<Q, char>::value, Q>::type* = nullptr>
+        shared_ptr( const std::string& s )
+            : shared_ptr()
+        {
+            shared_ptr<T[], void>::operator () ( s.c_str(), s.length() + 1 );
+        }
+
+        /*
+         * shares the array of other, which keeps its share: the move constructor
+         * as well, as with shared_ptr<T[]>.
+         */
+        shared_ptr( const shared_ptr& other )
+            : shared_ptr()
+        {
+            shared_ptr<T[], void>::operator = ( other );
+        }
+
+        shared_ptr( shared_ptr&& other )
+            : shared_ptr( static_cast<const shared_ptr&>( other ) )
+        {
+        }
+
+        /*
+         * as above, from a pointer of another policy.
+         */
+        template<class X, typename std::enable_if<std::is_base_of<shared_ptr<T[], void>, X>::value, void>::type* = nullptr>
+        shared_ptr( const X& other )
+            : shared_ptr()
+        {
+            shared_ptr<T[], void>::operator = ( other );
+        }
+
+        /*
+         * shares the block of a carrier, as shared_ptr<T[]> does.
+         */
+        shared_ptr( const shared_ptr<void>& other )
+            : shared_ptr()
+        {
+            shared_ptr<T[], void>::operator = ( other );
+        }
+
+        /*
+         * takes the array of a unique_ptr of any policy over; other is empty
+         * afterwards.
+         */
+        template<class A2>
+        shared_ptr( unique_ptr<T[], A2>& other )
+            : shared_ptr()
+        {
+            shared_ptr<T[], void>::operator = ( other );
+        }
+
+        template<class A2>
+        shared_ptr( const unique_ptr<T[], A2>& other )
+            : shared_ptr( const_cast<unique_ptr<T[], A2>&>( other ) )
+        {
+        }
+
+        template<class A2>
+        shared_ptr( unique_ptr<T[], A2>&& other )
+            : shared_ptr( static_cast<unique_ptr<T[], A2>&>( other ) )
+        {
+        }
+
+        /*
+         * shares the array of other and lets go of its own.
+         */
+        const shared_ptr& operator = ( const shared_ptr& other )
+        {
+            shared_ptr<T[], void>::operator = ( other );
+            return( *this );
+        }
+
+        const shared_ptr& operator = ( shared_ptr&& other )
+        {
+            shared_ptr<T[], void>::operator = ( other );
+            return( *this );
+        }
+
+        /*
+         * as above, from a shared_ptr of any policy and from a carrier. a template that takes only these: a value goes to
+         * the constructors above and gets its memory from A.
+         */
+        template<class X, typename std::enable_if<smart::is_shared<X>::value, void>::type* = nullptr>
+        const shared_ptr& operator = ( const X& other )
+        {
+            shared_ptr<T[], void>::operator = ( other );
+            return( *this );
+        }
+
+        /*
+         * lets go of its array and takes that of a unique_ptr of any policy over;
+         * other is empty afterwards.
+         */
+        template<class A2>
+        const shared_ptr& operator = ( unique_ptr<T[], A2>& other )
+        {
+            shared_ptr<T[], void>::operator = ( other );
+            return( *this );
+        }
+
+        /*
+         * a copy of the elements of a vector or, for T = char, of a string with its
+         * terminator, in a new array from A.
+         */
+        const shared_ptr& operator = ( const std::vector<T>& v )
+        {
+            shared_ptr<T[], void>::operator = ( v );
+            return( *this );
+        }
+
+        template<class Q = T, typename std::enable_if<std::is_same<Q, char>::value, Q>::type* = nullptr>
+        const shared_ptr& operator = ( const char c[] )
+        {
+            shared_ptr<T[], void>::operator = ( c );
+            return( *this );
+        }
+
+        template<class Q = T, typename std::enable_if<std::is_same<Q, char>::value, Q>::type* = nullptr>
+        const shared_ptr& operator = ( const std::string& s )
+        {
+            shared_ptr<T[], void>::operator = ( s );
+            return( *this );
+        }
+
+        /*
+         * exchanges what the two hold, each with its deallocator; both keep their
+         * policy.
+         */
+        friend void swap( shared_ptr& first, shared_ptr& second )
+        {
+            swap( static_cast<shared_ptr<T[], void>&>( first ), static_cast<shared_ptr<T[], void>&>( second ) );
+        }
+
+};
+
+/*
+ * shared_ptr p( x ) and shared_ptr p( &x ) without <...>: a pointer to the type of
+ * x, of the default policy
+ */
+template<class T> shared_ptr( const T& )  -> shared_ptr<T>;
+template<class T> shared_ptr( T * )       -> shared_ptr<T>;
+template<class T> shared_ptr( const T * ) -> shared_ptr<T>;
 
 /*
  * a new shared_ptr<T, A> that shares the object of p: the count goes up, p keeps
@@ -4765,7 +5321,7 @@ const shared_ptr<T[], A>& shared_ptr<T[], A>::operator = ( const shared_ptr<void
 template<class T, class A = void, class T2, class A2>
 shared_ptr<T, A> shared_cast( const shared_ptr<T2, A2>& p )
 {
-    return( shared_ptr<T, A>( reinterpret_cast<const shared_ptr<T, A>&>( p ) ) );
+    return( shared_ptr<T, A>( shared_ptr<void>( p ) ) );
 }
 
 /*
@@ -4776,7 +5332,7 @@ shared_ptr<T, A> shared_cast( const shared_ptr<T2, A2>& p )
 template<class T, class A = void, class T2, class A2>
 shared_ptr<T[], A> shared_cast( const shared_ptr<T2[], A2>& p )
 {
-    return( shared_ptr<T[], A>( reinterpret_cast<const shared_ptr<T[], A>&>( p ) ) );
+    return( shared_ptr<T[], A>( shared_ptr<void>( p ) ) );
 }
 
 /**

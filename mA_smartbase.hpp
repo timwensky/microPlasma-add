@@ -79,7 +79,7 @@ namespace smart
  *
  *   NOT copyable or movable.
  *       Copy/move operations are deleted. Ownership transfer goes
- *       through claim() / swap(), so that the derived class can
+ *       through claim() / swapCounter(), so that the derived class can
  *       decide on the right semantics.
  *
  *   NOT allocator-aware.
@@ -130,13 +130,16 @@ class base
         }
 
         /*
-         * exchanges the counters of first and second; the counts stay as they are.
+         * exchanges the counters with other, for the swap() of a derived class; the
+         * counts stay as they are. no swap() of its own: that would match any two
+         * classes with this base and exchange the counters without the objects they
+         * count.
          */
-        friend void swap( base& first, base& second )
+        void swapCounter( base& other )
         {
-            size_t *swap_p      = first._reference_p;
-            first. _reference_p = second._reference_p;
-            second._reference_p = swap_p;
+            size_t *swap_p     = _reference_p;
+            _reference_p       = other._reference_p;
+            other._reference_p = swap_p;
         }
 
     protected:

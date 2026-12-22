@@ -356,7 +356,10 @@ class IChannel
  * T is the type of the items; A the allocator policy of the chunks - void,
  * the default, takes them through the global operator new/delete, which the
  * kernel routes to its heap; CHUNKSIZE the items per chunk, unless the
- * constructor gives another number.
+ * constructor gives another number. a channel of another policy,
+ * channel<T, A, CHUNKSIZE>, is a channel<T, void, CHUNKSIZE> and brings only
+ * its constructors: code written for the default policy takes a channel of
+ * every policy.
  *
  * a default-constructed channel is OPEN; channel( false ) starts closed.
  * reads wait only once ReadTimeout() is set: its default is mT::timeout::NONE,
@@ -365,7 +368,10 @@ class IChannel
  * moved, not copied.
  */
 template<typename T, class A = void, size_t CHUNKSIZE = CHANNEL::DEFAULT_CHUNKSIZE>
-class channel: public mA::IChannel<T>, public allocator<A>
+class channel;
+
+template<typename T, size_t CHUNKSIZE>
+class channel<T, void, CHUNKSIZE>: public mA::IChannel<T>, public allocator<void>
 {
     static_assert( CHUNKSIZE > 0,
                    "mA::channel CHUNKSIZE template parameter must be > 0" );
@@ -408,6 +414,16 @@ class channel: public mA::IChannel<T>, public allocator<A>
          * mT::timeout::NONE.
          */
         channel( size_t chunkSize, bool open )
+            : channel( chunkSize, open, &::operator new, &::operator delete )
+        {
+        }
+
+    protected:
+        /*
+         * as above, with the chunks taken from a and given back to d: the
+         * constructors of channel<T, A, CHUNKSIZE> hand over the functions of A.
+         */
+        channel( size_t chunkSize, bool open, allocator_t a, deallocator_t d )
             : _writeChunk_p( nullptr ),
               _readChunk_p ( nullptr ),
               _writeIndex  ( 0 ),
@@ -415,6 +431,8 @@ class channel: public mA::IChannel<T>, public allocator<A>
               _chunkSize   ( chunkSize ? chunkSize : CHUNKSIZE ),
               _readTimeout ( mT::timeout::NONE )
         {
+            setPolicy( a, d );
+
             _itemCount = 0;
 
             if( open )
@@ -424,6 +442,7 @@ class channel: public mA::IChannel<T>, public allocator<A>
 
         }
 
+    public:
         /*
          * as Close(): waiting reads return, the items are destroyed and the
          * chunks given back. no task may use the channel any more.
@@ -1368,7 +1387,7 @@ class channel: public mA::IChannel<T>, public allocator<A>
             swap( first._separators,      second._separators );
             swap( first._chunkSize,       second._chunkSize );
             swap( first._readTimeout,     second._readTimeout );
-            swap( static_cast<allocator<A>&>( first ), static_cast<allocator<A>&>( second ) );
+            first.swapPolicy( second );
 
             /*
              * mP::integral cannot be swapped via std::swap directly --
@@ -1389,18 +1408,6 @@ class channel: public mA::IChannel<T>, public allocator<A>
         }
 
     public:
-        /*
-         * reference cast where only the allocator is different: the same channel,
-         * typed with the allocator A2, so that code written for one allocator
-         * takes it. it keeps allocating through its own allocator, whose
-         * functions travel with the object.
-         */
-        template<class A2>
-        operator channel<T, A2, CHUNKSIZE>& ()
-        {
-            return( reinterpret_cast<channel<T, A2, CHUNKSIZE>&>( *this ) );
-        }
-
         /*
          * as ReadOne( item ), but the result is lost: item stays unchanged when
          * nothing was read. returns the channel.
@@ -2135,6 +2142,89 @@ class channel: public mA::IChannel<T>, public allocator<A>
 };  // class channel
 
 /*
+ * channel<T, A, CHUNKSIZE> - a channel whose chunks come from the policy A and
+ * go back to it
+ *
+ * it is a channel<T, void, CHUNKSIZE> and brings only its constructors, which
+ * hand the functions of A to the base, and what comes with them. the policy
+ * belongs to the chunks: move and swap with a channel of another policy, also
+ * through a channel<T, void, CHUNKSIZE>&, take it along.
+ */
+template<typename T, class A, size_t CHUNKSIZE>
+class channel: public channel<T, void, CHUNKSIZE>
+{
+    public:
+        /*
+         * an open channel with chunks of CHUNKSIZE items, as the channel of the
+         * default policy; the first chunk is taken from A at once.
+         */
+        channel()
+            : channel( CHUNKSIZE, true )
+        {
+        }
+
+        /*
+         * as channel(), with chunks of chunkSize items; 0 takes CHUNKSIZE. a number
+         * goes here, as with the channel of the default policy.
+         */
+        explicit channel( size_t chunkSize )
+            : channel( chunkSize, true )
+        {
+        }
+
+        /*
+         * as channel(), but open only when open is true.
+         */
+        template<typename B, typename std::enable_if<std::is_same<B, bool>::value, void>::type* = nullptr>
+        explicit channel( B open )
+            : channel( CHUNKSIZE, open )
+        {
+        }
+
+        /*
+         * a channel with chunks of chunkSize items - 0 takes CHUNKSIZE - opened
+         * at once when open is true.
+         */
+        channel( size_t chunkSize, bool open )
+            : channel<T, void, CHUNKSIZE>( chunkSize, open, &A::allocate, &A::deallocate )
+        {
+        }
+
+        channel( const channel& other )              = delete;
+        channel& operator = ( const channel& other ) = delete;
+
+        /*
+         * as the move constructor of the channel of the default policy: other is
+         * left closed and empty.
+         */
+        channel( channel&& other )
+            : channel( CHUNKSIZE, false )
+        {
+            swap( *this, other );
+        }
+
+        /*
+         * exchanges the contents of the two channels, as swap().
+         */
+        channel& operator = ( channel&& other )
+        {
+            swap( *this, other );
+            return( *this );
+        }
+
+        /*
+         * as swap() of the channel of the default policy. two channels of the policy
+         * A need a swap() of their own: std::swap() would match them better.
+         */
+        friend void swap( channel& first, channel& second )
+        {
+            swap( static_cast<channel<T, void, CHUNKSIZE>&>( first ),
+                  static_cast<channel<T, void, CHUNKSIZE>&>( second ) );
+        }
+
+};
+
+/*
  * single threaded implementations
  */
 namespace sta
@@ -2151,14 +2241,17 @@ namespace sta
      * mA::channel& and to an IChannel<T>& and stays without a lock there.
      */
     template<typename T, class A = void, size_t CHUNKSIZE = CHANNEL::DEFAULT_CHUNKSIZE>
-    class channel: public mA::channel<T, A, CHUNKSIZE>
+    class channel;
+
+    template<typename T, size_t CHUNKSIZE>
+    class channel<T, void, CHUNKSIZE>: public mA::channel<T, void, CHUNKSIZE>
     {
         public:
             /*
              * as mA::channel(), without a lock.
              */
             channel()
-                : mA::channel<T, A, CHUNKSIZE>()
+                : mA::channel<T, void, CHUNKSIZE>()
             {
             }
 
@@ -2166,7 +2259,7 @@ namespace sta
              * as mA::channel( chunkSize ): a number goes here, as there.
              */
             explicit channel( size_t chunkSize )
-                : mA::channel<T, A, CHUNKSIZE>( chunkSize )
+                : mA::channel<T, void, CHUNKSIZE>( chunkSize )
             {
             }
 
@@ -2175,7 +2268,7 @@ namespace sta
              */
             template<typename B, typename std::enable_if<std::is_same<B, bool>::value, void>::type* = nullptr>
             explicit channel( B open )
-                : mA::channel<T, A, CHUNKSIZE>( open )
+                : mA::channel<T, void, CHUNKSIZE>( open )
             {
             }
 
@@ -2183,10 +2276,22 @@ namespace sta
              * as mA::channel( chunkSize, open ).
              */
             channel( size_t chunkSize, bool open )
-                : mA::channel<T, A, CHUNKSIZE>( chunkSize, open )
+                : mA::channel<T, void, CHUNKSIZE>( chunkSize, open )
             {
             }
 
+        protected:
+            /*
+             * as above, with the chunks taken from a and given back to d: the
+             * constructors of sta::channel<T, A, CHUNKSIZE> hand over the functions
+             * of A.
+             */
+            channel( size_t chunkSize, bool open, allocator_t a, deallocator_t d )
+                : mA::channel<T, void, CHUNKSIZE>( chunkSize, open, a, d )
+            {
+            }
+
+        public:
             channel( const channel& other )              = delete;
             channel& operator = ( const channel& other ) = delete;
 
@@ -2194,7 +2299,7 @@ namespace sta
              * as the move constructor of mA::channel.
              */
             channel( channel&& other )
-                : mA::channel<T, A, CHUNKSIZE>( CHUNKSIZE, false )
+                : mA::channel<T, void, CHUNKSIZE>( CHUNKSIZE, false )
             {
                 swap( *this, other );
             }
@@ -2229,21 +2334,11 @@ namespace sta
              */
             friend void swap( channel& first, channel& second )
             {
-                swap( static_cast<mA::channel<T, A, CHUNKSIZE>&>( first ),
-                      static_cast<mA::channel<T, A, CHUNKSIZE>&>( second ) );
+                swap( static_cast<mA::channel<T, void, CHUNKSIZE>&>( first ),
+                      static_cast<mA::channel<T, void, CHUNKSIZE>&>( second ) );
             }
 
         public:
-            /*
-             * reference cast where only the allocator is different: as that of
-             * mA::channel, to the sta::channel of allocator A2.
-             */
-            template<class A2>
-            operator channel<T, A2, CHUNKSIZE>& ()
-            {
-                return( reinterpret_cast<channel<T, A2, CHUNKSIZE>&>( *this ) );
-            }
-
             /*
              * as the operator of mA::channel.
              */
@@ -2253,6 +2348,82 @@ namespace sta
              * as the operator of mA::channel.
              */
             friend channel& operator << ( channel &s, const T& item ) { s.WriteOne( item ); return( s ); }
+    };
+
+    /*
+     * sta::channel<T, A, CHUNKSIZE> - a sta::channel whose chunks come from the
+     * policy A and go back to it. it is a sta::channel<T, void, CHUNKSIZE> and
+     * brings only its constructors, as the one of mA:: does: code written for the
+     * default policy takes it as a sta::channel and as a mA::channel.
+     */
+    template<typename T, class A, size_t CHUNKSIZE>
+    class channel: public channel<T, void, CHUNKSIZE>
+    {
+        public:
+            /*
+             * as sta::channel of the default policy, with the first chunk from A.
+             */
+            channel()
+                : channel( CHUNKSIZE, true )
+            {
+            }
+
+            /*
+             * as channel(), with chunks of chunkSize items; a number goes here.
+             */
+            explicit channel( size_t chunkSize )
+                : channel( chunkSize, true )
+            {
+            }
+
+            /*
+             * as channel(), but open only when open is true.
+             */
+            template<typename B, typename std::enable_if<std::is_same<B, bool>::value, void>::type* = nullptr>
+            explicit channel( B open )
+                : channel( CHUNKSIZE, open )
+            {
+            }
+
+            /*
+             * a channel with chunks of chunkSize items - 0 takes CHUNKSIZE - opened
+             * at once when open is true.
+             */
+            channel( size_t chunkSize, bool open )
+                : channel<T, void, CHUNKSIZE>( chunkSize, open, &A::allocate, &A::deallocate )
+            {
+            }
+
+            channel( const channel& other )              = delete;
+            channel& operator = ( const channel& other ) = delete;
+
+            /*
+             * as the move constructor of mA::channel.
+             */
+            channel( channel&& other )
+                : channel( CHUNKSIZE, false )
+            {
+                swap( *this, other );
+            }
+
+            /*
+             * as the move assignment of mA::channel: exchanges the contents.
+             */
+            channel& operator = ( channel&& other )
+            {
+                swap( *this, other );
+                return( *this );
+            }
+
+            /*
+             * as swap() of mA::channel.
+             */
+            friend void swap( channel& first, channel& second )
+            {
+                swap( static_cast<channel<T, void, CHUNKSIZE>&>( first ),
+                      static_cast<channel<T, void, CHUNKSIZE>&>( second ) );
+            }
+
     };
 
 };  // namespace sta

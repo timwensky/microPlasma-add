@@ -106,52 +106,6 @@ namespace standard
 template<class A>
 class allocator
 {
-    public:
-        /*
-         * exchanges all three pointers of first and second.
-         */
-        friend void swap( allocator& first, allocator& second )
-        {
-            allocator_t   swapA = first._a;
-            deallocator_t swapD = first._d;
-            deallocator_t swapM = first._myD;
-
-            first._a   = second._a;
-            first._d   = second._d;
-            first._myD = second._myD;
-
-            second._a   = swapA;
-            second._d   = swapD;
-            second._myD = swapM;
-        }
-
-        /*
-         * reference cast where only the allocator is different: the same object,
-         * seen as an allocator<A2>& - nothing is copied, and the pointers stay
-         * those of A.
-         *
-         * Safety: all allocator<A> specializations hold exactly three
-         * function pointers in the same order, independent of A. They
-         * therefore share identical object layout, and the reinterpret
-         * cast between them is well-defined. The static_asserts below
-         * verify this invariant at every instantiation so it cannot
-         * silently break if the class is extended in the future.
-         */
-        template<class A2>
-        operator allocator<A2>& ()
-        {
-            static_assert( sizeof ( allocator<A> ) == sizeof ( allocator<A2> ),
-                           "allocator<A> and allocator<A2> must have identical size" );
-            static_assert( alignof( allocator<A> ) == alignof( allocator<A2> ),
-                           "allocator<A> and allocator<A2> must have identical alignment" );
-            static_assert( std::is_standard_layout<allocator<A>> ::value,
-                           "allocator<A> must be standard-layout for reinterpret_cast" );
-            static_assert( std::is_standard_layout<allocator<A2>>::value,
-                           "allocator<A2> must be standard-layout for reinterpret_cast" );
-
-            return( reinterpret_cast<allocator<A2>&>( *this ) );
-        }
-
     protected:
         /*
          * binds the pointers to A: _a to A::allocate, _d and _myD to A::deallocate;
@@ -173,6 +127,39 @@ class allocator
                 _myD = &A::deallocate;
             }
 
+        }
+
+        /*
+         * binds the pointers to the functions given: _a to a, _d and _myD to d. a
+         * class X<T, A> of the library derives from X<T>, the one of the default
+         * policy, and binds it to the functions of A this way, before it takes any
+         * memory.
+         */
+        void setPolicy( allocator_t a, deallocator_t d )
+        {
+            _a   = a;
+            _d   =
+            _myD = d;
+        }
+
+        /*
+         * exchanges all three pointers with other, for the swap() of a container. no
+         * swap() of its own: that would match any two classes with this base and
+         * exchange their policies without the memory that belongs to them.
+         */
+        void swapPolicy( allocator& other )
+        {
+            allocator_t   swapA = _a;
+            deallocator_t swapD = _d;
+            deallocator_t swapM = _myD;
+
+            _a   = other._a;
+            _d   = other._d;
+            _myD = other._myD;
+
+            other._a   = swapA;
+            other._d   = swapD;
+            other._myD = swapM;
         }
 
     protected:

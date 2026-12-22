@@ -92,7 +92,9 @@ namespace dll
  * list hands them out as plain T *. such a handle is a pointer into a node and
  * is stale once its item is removed. the calls that take a handle recognise
  * most stale handles by a stamp in the node and by the list it is linked
- * into, but that is a check over freed memory, not a guarantee.
+ * into, but that is a check over freed memory, not a guarantee. a list of
+ * another policy, list<T, A>, is a list<T> and brings only its constructors:
+ * code written for the default policy takes a list of every policy.
  *
  * slot-first calls - AddHead(), AddTail(), InsertBefore( p ), InsertAfter( p )
  * - return a fresh, default-constructed slot that is already linked and
@@ -116,7 +118,10 @@ namespace dll
  * list<uint32_t>, Remove( 0 ) removes the item 0
  */
 template<class T, class A = void>
-class list: public ISerializable, public allocator<A>
+class list;
+
+template<class T>
+class list<T, void>: public ISerializable, public allocator<void>
 {
     public:
         /*
@@ -184,7 +189,28 @@ class list: public ISerializable, public allocator<A>
          * had is left out.
          */
         list( const list& other )
+            : list( other, &::operator new, &::operator delete )
         {
+        }
+
+    protected:
+        /*
+         * an empty list with its nodes taken from a and given back to d: the
+         * constructors of list<T, A> hand over the functions of A.
+         */
+        list( allocator_t a, deallocator_t d )
+        {
+            setPolicy( a, d );
+        }
+
+        /*
+         * as the copy constructor, with the nodes of the copy taken from a and
+         * given back to d.
+         */
+        list( const list& other, allocator_t a, deallocator_t d )
+        {
+            setPolicy( a, d );
+
             other.Lock();
             {
 
@@ -197,6 +223,7 @@ class list: public ISerializable, public allocator<A>
             other.Unlock();
         }
 
+    public:
         /*
          * takes over the items of other, with their nodes and the allocator that
          * made them: the handles stay valid and belong to this list now, other is
@@ -217,8 +244,7 @@ class list: public ISerializable, public allocator<A>
         list( list&& other )
         {
             this->_items = other._items;
-            this->_a     = other._a;
-            this->_d     = other._d;
+            setPolicy( other._a, other._d );
 
             uint32_t o = other._counter;
             this->_counter.Assign( o );
@@ -1178,17 +1204,6 @@ class list: public ISerializable, public allocator<A>
             this->_counter.Unlock();
         }
 
-        /*
-         * reference cast where only the allocator is different: the same list,
-         * seen as a list<T, A2>. its nodes still come from the allocator this list
-         * was made with and go back to it.
-         */
-        template<class A2>
-        operator list<T, A2>& ()
-        {
-            return( reinterpret_cast<list<T, A2>&>( *this ) );
-        }
-
     protected:
         /*
          * as GetHead(), without the lock.
@@ -1587,6 +1602,84 @@ class list: public ISerializable, public allocator<A>
 
 };
 
+/*
+ * list<T, A> - a list whose nodes come from the policy A and go back to it
+ *
+ * it is a list<T> and brings only its constructors, which hand the functions of
+ * A to the base, and its assignments. a copy makes its nodes with A, from a list
+ * of any policy. the policy belongs to the nodes: "l = std::move( m )" with a
+ * list<T> l swaps the policies of the two along with their items.
+ */
+template<class T, class A>
+class list: public list<T, void>
+{
+    public:
+        /*
+         * creates an empty list.
+         */
+        list()
+            : list<T, void>( &A::allocate, &A::deallocate )
+        {
+        }
+
+        /*
+         * copies the items of other, in its order, in nodes from A; an item whose
+         * node cannot be had is left out.
+         */
+        list( const list& other )
+            : list<T, void>( other, &A::allocate, &A::deallocate )
+        {
+        }
+
+        /*
+         * as above, from a list of any policy. explicit: code written for a list of
+         * the policy A gets no copy of another list behind its back.
+         */
+        explicit list( const list<T, void>& other )
+            : list<T, void>( other, &A::allocate, &A::deallocate )
+        {
+        }
+
+        /*
+         * takes over the items of other, as the move constructor of list<T> does;
+         * other is empty.
+         */
+        list( list&& other )
+            : list<T, void>( std::move( other ) )
+        {
+        }
+
+        /*
+         * as CopyList( other ); returns this list.
+         */
+        const list& operator = ( const list& other )
+        {
+            this->CopyList( other );
+            return( *this );
+        }
+
+        /*
+         * as above, from a list of any policy. a template that takes only a list:
+         * "l = { }" goes to the move assignment.
+         */
+        template<class X, typename std::enable_if<std::is_base_of<list<T, void>, X>::value, void>::type* = nullptr>
+        const list& operator = ( const X& other )
+        {
+            this->CopyList( other );
+            return( *this );
+        }
+
+        /*
+         * swaps the items with other, as the move assignment of list<T> does.
+         */
+        const list& operator = ( list&& other )
+        {
+            list<T, void>::operator = ( std::move( other ) );
+            return( *this );
+        }
+
+};
+
 };  // namespace dll
 
 namespace sta::dll   // single-threaded add-ons
@@ -1604,14 +1697,17 @@ namespace sta::dll   // single-threaded add-ons
  * cast: the missing lock does not show in the type
  */
 template<class T, class A = void>
-class list: public mA::dll::list<T, A>
+class list;
+
+template<class T>
+class list<T, void>: public mA::dll::list<T, void>
 {
     public:
         /*
          * creates an empty list.
          */
         list()
-            : mA::dll::list<T, A>()
+            : mA::dll::list<T, void>()
         {
         }
 
@@ -1621,16 +1717,33 @@ class list: public mA::dll::list<T, A>
          * be had is left out.
          */
         list( const list& other )
-            : mA::dll::list<T, A>( other )
+            : mA::dll::list<T, void>( other )
         {
         }
 
+    protected:
+        /*
+         * as the two constructors above, with the nodes taken from a and given
+         * back to d: the constructors of sta::dll::list<T, A> hand over the
+         * functions of A.
+         */
+        list( allocator_t a, deallocator_t d )
+            : mA::dll::list<T, void>( a, d )
+        {
+        }
+
+        list( const list& other, allocator_t a, deallocator_t d )
+            : mA::dll::list<T, void>( other, a, d )
+        {
+        }
+
+    public:
         /*
          * takes over the items of other, as the move constructor of
          * mA::dll::list does.
          */
         list( list&& other )
-            : mA::dll::list<T, A>( std::move( other ) )
+            : mA::dll::list<T, void>( std::move( other ) )
         {
         }
 
@@ -1643,7 +1756,7 @@ class list: public mA::dll::list<T, A>
          */
         const list& operator = ( const list& other )
         {
-            return( (list&) mA::dll::list<T, A>::operator = ( other ) );
+            return( (list&) mA::dll::list<T, void>::operator = ( other ) );
         }
 
         /*
@@ -1651,34 +1764,27 @@ class list: public mA::dll::list<T, A>
          */
         const list& operator = ( list&& other )
         {
-            return( (list&) mA::dll::list<T, A>::operator = ( std::move( other ) ) );
+            return( (list&) mA::dll::list<T, void>::operator = ( std::move( other ) ) );
         }
 
         /*
-         * as CopyList( other ), from a list with or without the lock around
-         * every call.
+         * as CopyList( other ), from a list of any policy, with or without the
+         * lock around every call. this and the next one are templates that take
+         * only a list: "l = { }" goes to the move assignment above.
          */
-        const list& operator = ( const mA::dll::list<T, A>& other )
+        template<class X, typename std::enable_if<std::is_base_of<mA::dll::list<T, void>, X>::value, void>::type* = nullptr>
+        const list& operator = ( const X& other )
         {
-            return( (list&) mA::dll::list<T, A>::operator = ( other ) );
+            return( (list&) mA::dll::list<T, void>::operator = ( other ) );
         }
 
         /*
-         * as the move assignment of mA::dll::list; no lock is taken.
+         * as the move assignment of mA::dll::list, for an rvalue; no lock is taken.
          */
-        const list& operator = ( mA::dll::list<T, A>&& other )
+        template<class X, typename std::enable_if<std::is_base_of<mA::dll::list<T, void>, X>::value, void>::type* = nullptr>
+        const list& operator = ( X&& other )
         {
-            return( (list&) mA::dll::list<T, A>::operator = ( std::move( other ) ) );
-        }
-
-        /*
-         * reference cast where only the allocator is different, as that of
-         * mA::dll::list: the same list, seen as a sta::dll::list<T, A2>.
-         */
-        template<class A2>
-        operator list<T, A2>& ()
-        {
-            return( reinterpret_cast<list<T, A2>&>( *this ) );
+            return( (list&) mA::dll::list<T, void>::operator = ( std::move( other ) ) );
         }
 
     protected:
@@ -1687,6 +1793,94 @@ class list: public mA::dll::list<T, A>
          */
         mP_INLINE virtual void innerLock()   const { }
         mP_INLINE virtual void innerUnlock() const { }
+};
+
+/*
+ * sta::dll::list<T, A> - a sta::dll::list whose nodes come from the policy A and
+ * go back to it. it is a sta::dll::list<T> and brings only its constructors and
+ * assignments, as the one of mA::dll does: code written for the default policy
+ * takes it as a sta::dll::list and as a mA::dll::list.
+ */
+template<class T, class A>
+class list: public list<T, void>
+{
+    public:
+        /*
+         * creates an empty list.
+         */
+        list()
+            : list<T, void>( &A::allocate, &A::deallocate )
+        {
+        }
+
+        /*
+         * copies the items of other, in its order, in nodes from A; an item whose
+         * node cannot be had is left out.
+         */
+        list( const list& other )
+            : list<T, void>( other, &A::allocate, &A::deallocate )
+        {
+        }
+
+        /*
+         * as above, from a sta::dll::list of any policy; explicit, as there.
+         */
+        explicit list( const list<T, void>& other )
+            : list<T, void>( other, &A::allocate, &A::deallocate )
+        {
+        }
+
+        /*
+         * takes over the items of other, as the move constructor of
+         * mA::dll::list does.
+         */
+        list( list&& other )
+            : list<T, void>( std::move( other ) )
+        {
+        }
+
+        /*
+         * as CopyList( other ); returns this list.
+         */
+        const list& operator = ( const list& other )
+        {
+            this->CopyList( other );
+            return( *this );
+        }
+
+        /*
+         * swaps the items with other, as the move assignment of mA::dll::list,
+         * without a lock.
+         */
+        const list& operator = ( list&& other )
+        {
+            list<T, void>::operator = ( std::move( other ) );
+            return( *this );
+        }
+
+        /*
+         * as CopyList( other ), from a list of any policy, with or without the
+         * lock around every call. this and the next one are templates that take
+         * only a list, as those of sta::dll::list<T>.
+         */
+        template<class X, typename std::enable_if<std::is_base_of<mA::dll::list<T, void>, X>::value, void>::type* = nullptr>
+        const list& operator = ( const X& other )
+        {
+            this->CopyList( other );
+            return( *this );
+        }
+
+        /*
+         * swaps the items with the rvalue other, a list of the same policy with the
+         * lock around every call; no lock is taken.
+         */
+        template<class X, typename std::enable_if<std::is_same<mA::dll::list<T, A>, X>::value, void>::type* = nullptr>
+        const list& operator = ( X&& other )
+        {
+            list<T, void>::operator = ( std::move( other ) );
+            return( *this );
+        }
+
 };
 
 };  // namespace sta
